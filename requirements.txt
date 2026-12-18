@@ -1,0 +1,4 @@
+bluetti-bt-lib==0.1.8
+pyobjc-framework-Cocoa
+pyobjc-framework-CoreBluetooth
+pyobjc-framework-UserNotifications
