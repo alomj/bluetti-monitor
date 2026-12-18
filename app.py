@@ -274,12 +274,13 @@ def prune_samples(keep=8 * 86400):
             csv.writer(handle).writerows(kept)
 
 
-def build_timeline(samples, now, gap_limit, span=86400):
+def build_timeline(samples, now, gap_limit, span=86400, bridge=900):
     start = now - span
     segments = []
     for index, (moment, grid) in enumerate(samples):
-        following = samples[index + 1][0] if index + 1 < len(samples) else now
-        end = min(following, moment + gap_limit)
+        following, same = (samples[index + 1][0], samples[index + 1][1] == grid) if index + 1 < len(samples) else (now, False)
+        gap = following - moment
+        end = following if gap <= gap_limit or (same and gap <= bridge) else moment + gap_limit
         if end <= start:
             continue
         begin = max(moment, start)
@@ -288,9 +289,10 @@ def build_timeline(samples, now, gap_limit, span=86400):
         else:
             segments.append([begin, end, grid])
     outages = [segment for segment in segments if not segment[2]]
+    count = sum(1 for index, segment in enumerate(segments) if not segment[2] and (index == 0 or segments[index - 1][2]))
     if outages:
         total = sum(end - begin for begin, end, _ in outages)
-        summary = f"{len(outages)} {'outage' if len(outages) == 1 else 'outages'} · {fmt_duration(total)}"
+        summary = f"{count} {'outage' if count == 1 else 'outages'} · {fmt_duration(total)}"
     elif segments:
         summary = "No outages seen"
     else:
@@ -1279,7 +1281,8 @@ class Controller(NSObject):
 
         timeline = None
         if data:
-            timeline = build_timeline(snapshot.get("samples") or [], now, self.config["poll_seconds"] * 2 + 30)
+            poll = self.config["poll_seconds"]
+            timeline = build_timeline(snapshot.get("samples") or [], now, poll * 2 + 30, bridge=max(900, poll * 4))
 
         settings = []
         if data.get("ctrl_charging_mode") is not None:
@@ -1676,6 +1679,12 @@ def selftest(controller):
     assert len(load_samples(0)) == 6, load_samples(0)
     line = build_timeline([(1000.0, True), (1060.0, True), (1120.0, False), (5000.0, True)], 5030.0, 150)
     assert [grid for _, _, grid in line["segments"]] == [True, False, True] and line["alert"]
+    missed = [(0.0, True), (120.0, False), (240.0, False), (700.0, False), (820.0, False), (1280.0, False), (1400.0, False)]
+    line = build_timeline(missed, 1460.0, 270)
+    assert [grid for _, _, grid in line["segments"]] == [True, False] and line["summary"].startswith("1 outage · 22 min"), line
+    asleep = [(0.0, False), (120.0, False), (9000.0, False), (9120.0, True), (9240.0, False)]
+    line = build_timeline(asleep, 9300.0, 270)
+    assert [grid for _, _, grid in line["segments"]] == [False, False, True, False] and line["summary"].startswith("2 outages"), line
     from bleak.exc import BleakBluetoothNotAvailableError, BleakBluetoothNotAvailableReason
 
     alerts = []
