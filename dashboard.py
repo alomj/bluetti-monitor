@@ -416,6 +416,63 @@ def bar_icon(soc, plugged, color=None):
     return image
 
 
+TOAST_WIDTH = 368
+
+
+def toast_parts(title, body):
+    head = text(title, 13.5, SEMIBOLD)
+    note = text(body, 12, REGULAR, ink(0.72))
+    room = TOAST_WIDTH - 62 - 16
+    tall = math.ceil(note.boundingRectWithSize_options_((room, 200), 1).size.height)
+    return head, note, room, tall, max(36, 22 + tall) + 28
+
+
+def toast_height(title, body):
+    return toast_parts(title, body)[4]
+
+
+def paint_toast(title, body, mood, symbols):
+    global DARK
+    DARK = detect_dark()
+    head, note, room, tall, height = toast_parts(title, body)
+    fill(rounded(14, 14, 36, 36, 10), tone(mood, 0.2))
+    stamp(symbol(symbols, 15, tone(mood)), 32, 32)
+    head.drawAtPoint_((62, 12))
+    note.drawWithRect_options_(((62, 34), (room, tall)), 1)
+
+
+class ToastView(NSView):
+    def initWithFrame_(self, frame):
+        self = objc.super(ToastView, self).initWithFrame_(frame)
+        if self is None:
+            return None
+        self.content = None
+        self.on_click = None
+        return self
+
+    def isFlipped(self):
+        return True
+
+    def acceptsFirstMouse_(self, event):
+        return True
+
+    def mouseDown_(self, event):
+        if self.on_click is not None:
+            self.on_click()
+
+    @objc.python_method
+    def paint(self):
+        try:
+            paint_toast(*self.content)
+        except Exception:
+            logging.exception("toast paint failed")
+
+    def drawRect_(self, rect):
+        if self.content is None:
+            return
+        self.effectiveAppearance().performAsCurrentDrawingAppearance_(self.paint)
+
+
 class Dashboard(NSView):
     def initWithFrame_(self, frame):
         self = objc.super(Dashboard, self).initWithFrame_(frame)

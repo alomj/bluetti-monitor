@@ -21,8 +21,9 @@ fi
 ./.venv/bin/pip install --quiet --disable-pip-version-check -r requirements.txt
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Info.plist "$APP/Contents/Info.plist"
+cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 cc launcher.c -o "$APP/Contents/MacOS/BluettiMonitor" \
     -DPROJECT_DIR="\"$PWD\"" \

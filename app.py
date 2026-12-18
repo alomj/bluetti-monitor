@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import threading
@@ -26,6 +27,13 @@ from AppKit import (
     NSImageLeft,
     NSMenu,
     NSMenuItem,
+    NSAlert,
+    NSBeep,
+    NSPanel,
+    NSScreen,
+    NSSound,
+    NSTextField,
+    NSVisualEffectView,
     NSMutableAttributedString,
     NSStatusBar,
     NSVariableStatusItemLength,
@@ -36,7 +44,7 @@ from bleak.exc import BleakError
 from bluetti_bt_lib import DeviceReader, DeviceReaderConfig, build_device, recognize_device
 from bluetti_bt_lib.registers import ReadableRegisters
 from bluetti_bt_lib.utils.device_info import get_type_by_bt_name
-from dashboard import WIDTH, Dashboard, bar_icon
+from dashboard import TOAST_WIDTH, WIDTH, Dashboard, ToastView, bar_icon, toast_height
 from Foundation import NSURL, NSAffineTransform, NSBundle, NSObject, NSTimer
 from PyObjCTools import AppHelper
 
@@ -63,10 +71,50 @@ DEFAULTS = {
     "low_battery_alerts": [20, 10],
     "voltage_range": [195, 250],
     "auto_connect": True,
+    "alerts": {},
     "station": None,
 }
 
-CAPACITY_WH = {"AC180": 1152, "AC180P": 1440}
+CAPACITY_WH = {
+    "AC2A": 204,
+    "AC50B": 448,
+    "AC60": 403,
+    "AC60P": 504,
+    "AC70": 768,
+    "AC70P": 864,
+    "AC180": 1152,
+    "AC180P": 1440,
+    "AC200L": 2048,
+    "AC200M": 2048,
+    "AC200PL": 2304,
+    "EB3A": 268,
+    "EL30V2": 288,
+    "EL100V2": 1024,
+    "EP500": 5100,
+    "EP500P": 5100,
+}
+
+EXPERIMENTAL = {"PR200V2": "PR100V2"}
+EXPERIMENTAL_NAME = re.compile("^(" + "|".join(EXPERIMENTAL) + r")(\d+)$")
+
+INTERVALS = [(15, "15 seconds"), (30, "30 seconds"), (60, "1 minute"), (120, "2 minutes"), (300, "5 minutes")]
+
+ALERTS = [
+    ("outage", "Power outage and return"),
+    ("low_battery", "Low battery during an outage"),
+    ("ac_off", "AC output switched off"),
+    ("lost_contact", "Lost contact with the station"),
+    ("bluetooth", "Bluetooth problems"),
+]
+
+ALIASES = [
+    ("ac_input_voltage", "grid_p1_voltage"),
+    ("ac_input_frequency", "grid_frequency"),
+    ("ctrl_ac", "ac_output_on"),
+    ("ctrl_dc", "dc_output_on"),
+    ("ctrl_power_lifting", "power_lifting_on"),
+    ("ctrl_eco_ac", "ctrl_eco"),
+]
 
 NEEDED = {
     "total_battery_percent",
@@ -83,6 +131,12 @@ NEEDED = {
     "ctrl_eco_dc",
     "ctrl_charging_mode",
     "ctrl_power_lifting",
+    "grid_p1_voltage",
+    "grid_frequency",
+    "ac_output_on",
+    "dc_output_on",
+    "power_lifting_on",
+    "ctrl_eco",
 }
 
 HEADERS = {
@@ -158,13 +212,24 @@ def append_event(moment, event, soc, exact):
         )
 
 
+def model_of(name):
+    kind = get_type_by_bt_name(name)
+    if kind:
+        return kind, kind
+    match = EXPERIMENTAL_NAME.match(name or "")
+    if match:
+        return match[1], EXPERIMENTAL[match[1]]
+    return None, None
+
+
 def station_label(station):
     if not station:
         return ""
     name = station["name"]
-    kind = station.get("type") or get_type_by_bt_name(name) or ""
+    kind = station.get("type") or model_of(name)[0] or ""
     serial = name[len(kind):] if kind and name.startswith(kind) else ""
-    return f"{kind} · {serial}" if serial else name
+    label = f"{kind} · {serial}" if serial else name
+    return label + " · experimental" if kind in EXPERIMENTAL else label
 
 
 def load_samples(since):
@@ -307,6 +372,16 @@ def capacity_of(config):
     return CAPACITY_WH.get(station.get("type"))
 
 
+def parse_capacity(text):
+    text = text.strip().lower().replace("wh", "").replace(",", ".").strip()
+    if not text:
+        return None
+    value = int(float(text))
+    if not 50 <= value <= 100000:
+        raise ValueError(text)
+    return value
+
+
 def seconds_left(data, capacity_wh):
     soc = number(data.get("total_battery_percent"))
     if soc is None or not capacity_wh:
@@ -342,6 +417,7 @@ class Monitor:
         self.lost_since = None
         self.lost_alerted = False
         self.low_alerted = set()
+        self.resume_due = False
         self.paused = False
         self.reader = None
         self.readings = 0
@@ -453,7 +529,7 @@ class Monitor:
         candidates = []
         for address, (device, advertisement) in found.items():
             name = device.name or advertisement.local_name
-            if name and get_type_by_bt_name(name):
+            if name and model_of(name)[0]:
                 candidates.append((advertisement.rssi, name, address))
         candidates.sort(reverse=True)
         logging.info("scan saw %d devices, %d Bluetti", len(found), len(candidates))
@@ -462,27 +538,44 @@ class Monitor:
 
     async def adopt(self, name, address):
         self.update(status="searching", message=f"Connecting to {name}…")
-        recognized = await recognize_device(address, asyncio.Future)
-        if recognized is None:
+        kind, layout = model_of(name)
+        if kind in EXPERIMENTAL:
+            encrypted = await self.probe(address, layout)
+        else:
+            recognized = await recognize_device(address, asyncio.Future)
+            encrypted = None if recognized is None else bool(recognized.encrypted)
+        if encrypted is None:
             self.update(message=f"{name} did not answer. Close the Bluetti phone app if it is connected.")
             return False
-        logging.info(
-            "recognized %s, protocol v%s, encrypted=%s",
-            recognized.name,
-            recognized.iot_version,
-            recognized.encrypted,
-        )
+        logging.info("connected to %s, read as %s, encrypted=%s", kind, layout, encrypted)
         await self.release()
         self.config["station"] = {
             "address": address,
             "name": name,
-            "type": get_type_by_bt_name(name),
-            "encrypted": bool(recognized.encrypted),
+            "type": kind,
+            "layout": layout,
+            "encrypted": encrypted,
         }
         self.config["auto_connect"] = True
         save_config(self.config)
         self.update(data=None, read_at=None, grid=None, grid_since=None, failures=0)
         return True
+
+    async def probe(self, address, layout):
+        device = build_device(layout + "0")
+        for encrypted in (True, False):
+            reader = DeviceReader(
+                address,
+                device,
+                asyncio.Future,
+                DeviceReaderConfig(timeout=15 if encrypted else 8, use_encryption=encrypted),
+                asyncio.Lock(),
+            )
+            data = await reader.read(device.get_device_type_registers())
+            if data:
+                logging.info("experimental station answered (encrypted=%s): %s", encrypted, data)
+                return encrypted
+        return None
 
     async def discover(self):
         if self.snapshot()["status"] != "searching":
@@ -497,7 +590,8 @@ class Monitor:
     async def poll(self):
         station = self.config["station"]
         if self.reader is None:
-            device = build_device(station["name"])
+            layout = station.get("layout")
+            device = build_device(layout + "0" if layout else station["name"])
             if device is None:
                 raise RuntimeError(f"Unsupported station {station['name']}")
             self.reader = DeviceReader(
@@ -527,7 +621,7 @@ class Monitor:
             name = device.name or advertisement.local_name
             if name:
                 named[address] = (name, advertisement.rssi)
-        bluetti = {address: entry for address, entry in named.items() if get_type_by_bt_name(entry[0])}
+        bluetti = {address: entry for address, entry in named.items() if model_of(entry[0])[0]}
         logging.warning("scan saw %d devices, %d named, Bluetti: %s", len(found), len(named), bluetti or "none")
         moved = [address for address, entry in bluetti.items() if entry[0] == station["name"]]
         if station["address"] in bluetti:
@@ -553,6 +647,13 @@ class Monitor:
             self.update(failures=failures)
         self.contact_lost(time.time())
 
+    def alert(self, kind, title, body):
+        if (self.config.get("alerts") or {}).get(kind, True):
+            self.notify(title, body)
+            return True
+        logging.info("alert muted (%s): %s", kind, title)
+        return False
+
     def bluetooth_down(self, error):
         reason = getattr(getattr(error, "reason", None), "name", "")
         self.bluetooth_strikes += 1
@@ -569,7 +670,8 @@ class Monitor:
         self.update(status="bluetooth", message=body if title else "Waiting for Bluetooth…")
         if title and not self.bluetooth_alerted:
             self.bluetooth_alerted = True
-            self.notify(title, body)
+            if self.alert("bluetooth", title, body):
+                self.resume_due = True
 
     def contact_lost(self, now):
         if self.lost_since is None:
@@ -577,13 +679,12 @@ class Monitor:
         limit = self.config.get("unreachable_alert_minutes") or 0
         if limit and not self.lost_alerted and now - self.lost_since >= limit * 60:
             self.lost_alerted = True
-            self.notify(
-                "Lost contact with the station",
-                f"No reading for {fmt_duration(now - self.lost_since)}. Outages won't be noticed until it is back in range.",
-            )
+            body = f"No reading for {fmt_duration(now - self.lost_since)}. Outages won't be noticed until it is back in range."
+            if self.alert("lost_contact", "Lost contact with the station", body):
+                self.resume_due = True
 
     def contact_back(self, data, grid):
-        alerted = self.lost_alerted or self.bluetooth_alerted
+        alerted, self.resume_due = self.resume_due, False
         self.bluetooth_strikes = 0
         self.bluetooth_alerted = False
         self.lost_since = None
@@ -596,7 +697,7 @@ class Monitor:
     def watch_levels(self, previous, data, grid):
         before, after = (previous or {}).get("ctrl_ac"), data.get("ctrl_ac")
         if before is True and after is False:
-            self.notify("AC output switched off", "Devices plugged into the Bluetti have no power now.")
+            self.alert("ac_off", "AC output switched off", "Devices plugged into the Bluetti have no power now.")
         soc = number(data.get("total_battery_percent"))
         if grid is not False or soc is None:
             self.low_alerted.clear()
@@ -608,7 +709,7 @@ class Monitor:
             left = seconds_left(data, capacity_of(self.config))
             if left:
                 body += f" About {fmt_duration(left)} left at this load."
-            self.notify("Battery is getting low", body)
+            self.alert("low_battery", "Battery is getting low", body)
 
     async def release(self):
         reader, self.reader = self.reader, None
@@ -625,6 +726,9 @@ class Monitor:
         now = time.time()
         self.may_restart = True
         clean = {key: getattr(value, "name", value) for key, value in data.items()}
+        for target, source in ALIASES:
+            if target not in clean and source in clean:
+                clean[target] = clean[source]
         previous = self.snapshot()
         merged = {**(previous["data"] or {}), **clean}
         self.readings += 1
@@ -674,14 +778,14 @@ class Monitor:
                 about = "" if exact and events[-1]["exact"] else "about "
                 body = f"The outage lasted {about}{fmt_duration(now - events[-1]['time'])}."
             logging.info("grid ON (exact=%s)", exact)
-            self.notify("Power is back", body + battery)
+            self.alert("outage", "Power is back", body + battery)
         else:
             body = "The Bluetti is running on battery."
             left = seconds_left(data, capacity_of(self.config))
             if left:
                 battery += f" About {fmt_duration(left)} left at this load."
             logging.info("grid OFF (exact=%s)", exact)
-            self.notify("Power is out", body + battery)
+            self.alert("outage", "Power is out", body + battery)
 
 
 def make_delegate():
@@ -699,11 +803,75 @@ def make_delegate():
     return NotificationDelegate.alloc().init()
 
 
-class Notifier:
+TOAST_STYLES = {
+    "Power is out": ("bad", ["bolt.slash.fill"]),
+    "Power is back": ("good", ["bolt.fill"]),
+    "Monitoring resumed": ("good", ["checkmark.circle.fill"]),
+    "Test notification": ("blue", ["bell.fill"]),
+}
+
+
+class Toast:
     def __init__(self):
+        self.panel = None
+        self.view = None
+        self.turn = 0
+
+    def show(self, title, body):
+        mood, symbols = TOAST_STYLES.get(title, ("warn", ["exclamationmark.triangle.fill"]))
+        height = toast_height(title, body)
+        if self.panel is None:
+            self.panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+                ((0, 0), (TOAST_WIDTH, height)), 1 << 7, 2, False
+            )
+            self.panel.setLevel_(25)
+            self.panel.setOpaque_(False)
+            self.panel.setBackgroundColor_(NSColor.clearColor())
+            self.panel.setHasShadow_(True)
+            self.panel.setHidesOnDeactivate_(False)
+            self.panel.setReleasedWhenClosed_(False)
+            self.panel.setCollectionBehavior_((1 << 0) | (1 << 4) | (1 << 8))
+        frame = ((0, 0), (TOAST_WIDTH, height))
+        backdrop = NSVisualEffectView.alloc().initWithFrame_(frame)
+        backdrop.setMaterial_(6)
+        backdrop.setBlendingMode_(0)
+        backdrop.setState_(1)
+        backdrop.setWantsLayer_(True)
+        backdrop.layer().setCornerRadius_(16.0)
+        backdrop.layer().setMasksToBounds_(True)
+        self.view = ToastView.alloc().initWithFrame_(frame)
+        self.view.content = (title, body, mood, symbols)
+        self.view.on_click = self.hide
+        backdrop.addSubview_(self.view)
+        self.panel.setContentView_(backdrop)
+        screen = NSScreen.mainScreen() or NSScreen.screens()[0]
+        area = screen.visibleFrame()
+        origin = (area.origin.x + area.size.width - TOAST_WIDTH - 16, area.origin.y + area.size.height - height - 12)
+        self.panel.setFrame_display_((origin, (TOAST_WIDTH, height)), True)
+        self.panel.invalidateShadow()
+        self.panel.orderFrontRegardless()
+        sound = NSSound.soundNamed_("Glass")
+        if sound is not None:
+            sound.play()
+        self.turn += 1
+        AppHelper.callLater(20 if title == "Power is out" else 10, self.expire, self.turn)
+
+    def expire(self, turn):
+        if turn == self.turn:
+            self.hide()
+
+    def hide(self):
+        if self.panel is not None:
+            self.panel.orderOut_(None)
+
+
+class Notifier:
+    def __init__(self, on_change=None):
         self.center = None
         self.delegate = None
-        self.granted = False
+        self.status = None
+        self.on_change = on_change
+        self.toast = Toast()
         if UN is None:
             return
         try:
@@ -713,17 +881,29 @@ class Notifier:
             self.center.requestAuthorizationWithOptions_completionHandler_(
                 UN.UNAuthorizationOptionAlert | UN.UNAuthorizationOptionSound, self.authorized
             )
-            self.center.getNotificationSettingsWithCompletionHandler_(self.settings)
         except Exception:
             logging.exception("notification centre unavailable")
             self.center = None
 
-    def authorized(self, granted, error):
-        self.granted = bool(granted)
-        logging.info("notifications allowed=%s error=%s", bool(granted), error)
+    @property
+    def native(self):
+        return self.status in (2, 3)
 
-    def settings(self, settings):
-        logging.info("notification permission status=%s", settings.authorizationStatus())
+    def authorized(self, granted, error):
+        logging.info("macOS notifications allowed=%s", bool(granted))
+        self.refresh()
+
+    def refresh(self):
+        if self.center is not None:
+            self.center.getNotificationSettingsWithCompletionHandler_(self.learned)
+
+    def learned(self, settings):
+        status = int(settings.authorizationStatus())
+        if status != self.status:
+            self.status = status
+            logging.info("macOS notification permission status=%s", status)
+            if self.on_change is not None:
+                self.on_change()
 
     def delivered(self, error):
         if error is not None:
@@ -731,25 +911,41 @@ class Notifier:
 
     def send(self, title, body):
         logging.info("notify: %s | %s", title, body)
-        if self.center is not None and self.granted:
-            try:
-                content = UN.UNMutableNotificationContent.alloc().init()
-                content.setTitle_(title)
-                content.setBody_(body)
-                content.setSound_(UN.UNNotificationSound.defaultSound())
-                request = UN.UNNotificationRequest.requestWithIdentifier_content_trigger_(
-                    f"bluetti-{time.time():.0f}", content, None
-                )
-                self.center.addNotificationRequest_withCompletionHandler_(request, self.delivered)
-                return
-            except Exception:
-                logging.exception("notification failed, using fallback")
-        script = (
-            f"display notification {json.dumps(body, ensure_ascii=False)} "
-            f"with title {json.dumps(title, ensure_ascii=False)} sound name \"Glass\""
-        )
-        result = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, timeout=10)
-        logging.info("fallback notification exit=%s %s", result.returncode, result.stderr.decode().strip())
+        if self.center is None:
+            self.banner(title, body)
+            return
+
+        def decide(settings):
+            self.learned(settings)
+            if self.native:
+                self.post(title, body)
+            else:
+                self.banner(title, body)
+
+        try:
+            self.center.getNotificationSettingsWithCompletionHandler_(decide)
+        except Exception:
+            logging.exception("could not check notification permission")
+            self.banner(title, body)
+
+    def post(self, title, body):
+        try:
+            content = UN.UNMutableNotificationContent.alloc().init()
+            content.setTitle_(title)
+            content.setBody_(body)
+            content.setSound_(UN.UNNotificationSound.defaultSound())
+            request = UN.UNNotificationRequest.requestWithIdentifier_content_trigger_(
+                f"bluetti-{time.time():.0f}", content, None
+            )
+            self.center.addNotificationRequest_withCompletionHandler_(request, self.delivered)
+            logging.info("sent as a macOS notification")
+        except Exception:
+            logging.exception("notification failed, showing a banner")
+            self.banner(title, body)
+
+    def banner(self, title, body):
+        logging.info("shown as the app's own banner")
+        AppHelper.callAfter(self.toast.show, title, body)
 
 
 class Controller(NSObject):
@@ -762,6 +958,7 @@ class Controller(NSObject):
         self.notifier = None
         self.items = {}
         self.current = None
+        self.shown = None
         self.events_stamp = None
         self.build()
         return self
@@ -778,6 +975,13 @@ class Controller(NSObject):
         return item
 
     @objc.python_method
+    def submenu(self, item):
+        menu = NSMenu.alloc().init()
+        menu.setAutoenablesItems_(False)
+        item.setSubmenu_(menu)
+        return menu
+
+    @objc.python_method
     def build(self):
         self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
         self.item.button().setImagePosition_(NSImageLeft)
@@ -789,31 +993,43 @@ class Controller(NSObject):
         self.menu.addItem_(card)
         self.menu.addItem_(NSMenuItem.separatorItem())
         history = self.add(self.menu, "history", "Recent outages", icon="clock.arrow.circlepath")
-        self.history = NSMenu.alloc().init()
-        self.history.setAutoenablesItems_(False)
-        history.setSubmenu_(self.history)
+        self.history = self.submenu(history)
         self.add(self.menu, "pause", "Pause monitoring", "togglePause:", "pause.circle")
-        self.add(self.menu, "login", "Start at login", "toggleLogin:", "power")
         station = self.add(self.menu, "station", "Station", icon="antenna.radiowaves.left.and.right")
-        self.stations = NSMenu.alloc().init()
-        self.stations.setAutoenablesItems_(False)
-        station.setSubmenu_(self.stations)
+        self.stations = self.submenu(station)
         self.stations_stamp = None
-        more = self.add(self.menu, "more", "More", icon="ellipsis.circle")
-        extras = NSMenu.alloc().init()
-        extras.setAutoenablesItems_(False)
-        more.setSubmenu_(extras)
-        self.add(extras, "detail", "Show load in menu bar", "toggleDetail:", "gauge.with.dots.needle.33percent")
-        self.add(extras, "refresh", "Refresh now", "refresh:", "arrow.clockwise")
-        self.add(extras, "test", "Send test notification", "testNotification:", "bell")
-        self.add(extras, "log", "Open log", "openLog:", "doc.text")
+        panel = self.submenu(self.add(self.menu, "settings", "Settings", icon="gearshape"))
+        every = self.submenu(self.add(panel, "every", "Check every", icon="timer"))
+        self.interval_items = []
+        for seconds, title in INTERVALS:
+            item = self.add(every, f"every-{seconds}", title, "setInterval:")
+            item.setTag_(seconds)
+            self.interval_items.append(item)
+        alerts = self.submenu(self.add(panel, "alerts", "Alerts", icon="bell"))
+        self.add(alerts, "native-note", "macOS notifications are off, using the app's own banner").setEnabled_(False)
+        self.add(alerts, "native-open", "Open notification settings…", "openNotificationSettings:")
+        self.native_divider = NSMenuItem.separatorItem()
+        alerts.addItem_(self.native_divider)
+        self.alert_items = {}
+        for key, title in ALERTS:
+            item = self.add(alerts, f"alert-{key}", title, "toggleAlert:")
+            item.setRepresentedObject_(key)
+            self.alert_items[key] = item
+        alerts.addItem_(NSMenuItem.separatorItem())
+        self.add(alerts, "test", "Send test notification", "testNotification:")
+        self.add(panel, "capacity", "Battery capacity…", "editCapacity:", "battery.100percent")
+        self.add(panel, "detail", "Show load in menu bar", "toggleDetail:", "gauge.with.dots.needle.33percent")
+        self.add(panel, "login", "Start at login", "toggleLogin:", "power")
+        panel.addItem_(NSMenuItem.separatorItem())
+        self.add(panel, "refresh", "Refresh now", "refresh:", "arrow.clockwise")
+        self.add(panel, "log", "Open log", "openLog:", "doc.text")
         self.menu.addItem_(NSMenuItem.separatorItem())
         self.add(self.menu, "quit", f"Quit {APP_NAME}", "quit:")
         self.menu.setDelegate_(self)
         self.item.setMenu_(self.menu)
 
     def applicationDidFinishLaunching_(self, notification):
-        self.notifier = Notifier()
+        self.notifier = Notifier(self.changed)
         self.monitor = Monitor(self.config, self.changed, self.notifier.send, self.restart)
         self.render()
         self.monitor.start()
@@ -850,6 +1066,8 @@ class Controller(NSObject):
     def menuWillOpen_(self, menu):
         if self.monitor is None:
             return
+        if self.notifier is not None:
+            self.notifier.refresh()
         if not self.config.get("station"):
             self.monitor.ask("scan")
             return
@@ -885,6 +1103,53 @@ class Controller(NSObject):
             AGENT.write_bytes(plistlib.dumps(payload))
         self.render()
 
+    def setInterval_(self, sender):
+        self.config["poll_seconds"] = int(sender.tag())
+        save_config(self.config)
+        if self.monitor is not None:
+            self.monitor.poke()
+        self.render()
+
+    def toggleAlert_(self, sender):
+        key = str(sender.representedObject())
+        alerts = dict(self.config.get("alerts") or {})
+        alerts[key] = not alerts.get(key, True)
+        self.config["alerts"] = alerts
+        save_config(self.config)
+        self.render()
+
+    @objc.python_method
+    def capacity_box(self):
+        station = self.config.get("station") or {}
+        default = CAPACITY_WH.get(station.get("type"))
+        box = NSAlert.alloc().init()
+        box.setMessageText_("Battery capacity")
+        hint = "Rated capacity in watt-hours. It is used for the time-left estimate during an outage."
+        if default:
+            hint += f" Leave it empty to use {default} Wh, the rated value for the {station['type']}."
+        box.setInformativeText_(hint)
+        field = NSTextField.alloc().initWithFrame_(((0, 0), (230, 24)))
+        field.setStringValue_(str(self.config["capacity_wh"]) if self.config.get("capacity_wh") else "")
+        field.setPlaceholderString_(f"{default}" if default else "for example 1152")
+        box.setAccessoryView_(field)
+        box.addButtonWithTitle_("Save")
+        box.addButtonWithTitle_("Cancel")
+        box.window().setInitialFirstResponder_(field)
+        return box, field
+
+    def editCapacity_(self, sender):
+        box, field = self.capacity_box()
+        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+        if box.runModal() != 1000:
+            return
+        try:
+            self.config["capacity_wh"] = parse_capacity(str(field.stringValue()))
+        except ValueError:
+            NSBeep()
+            return
+        save_config(self.config)
+        self.render()
+
     def toggleDetail_(self, sender):
         self.config["bar_detail"] = not self.config.get("bar_detail", True)
         save_config(self.config)
@@ -907,6 +1172,11 @@ class Controller(NSObject):
             daemon=True,
         ).start()
 
+    def openNotificationSettings_(self, sender):
+        NSWorkspace.sharedWorkspace().openURL_(
+            NSURL.URLWithString_("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+        )
+
     def openLog_(self, sender):
         NSWorkspace.sharedWorkspace().openURL_(NSURL.fileURLWithPath_(str(LOG)))
 
@@ -915,6 +1185,8 @@ class Controller(NSObject):
 
     @objc.python_method
     def render(self, snapshot=None):
+        if snapshot is None and self.monitor is None:
+            snapshot = self.shown
         try:
             self.draw(snapshot or self.monitor.snapshot())
         except Exception:
@@ -1112,6 +1384,7 @@ class Controller(NSObject):
         button.setTitle_(title.string())
         button.setAttributedTitle_(title)
 
+        self.shown = snapshot
         self.current = self.model(snapshot)
         self.dashboard.show(self.current)
         self.draw_history()
@@ -1119,6 +1392,19 @@ class Controller(NSObject):
         self.items["pause"].setState_(1 if self.monitor is not None and self.monitor.paused else 0)
         self.items["login"].setState_(1 if AGENT.exists() else 0)
         self.items["detail"].setState_(1 if self.config.get("bar_detail", True) else 0)
+        seconds = self.config["poll_seconds"]
+        label = dict(INTERVALS).get(seconds, f"{seconds} seconds")
+        self.items["every"].setTitle_(f"Check every {label}")
+        for item in self.interval_items:
+            item.setState_(1 if item.tag() == seconds else 0)
+        native = self.notifier is None or self.notifier.native or self.notifier.status is None
+        for item in (self.items["native-note"], self.items["native-open"], self.native_divider):
+            item.setHidden_(native)
+        chosen = self.config.get("alerts") or {}
+        for key, item in self.alert_items.items():
+            item.setState_(1 if chosen.get(key, True) else 0)
+        capacity = capacity_of(self.config)
+        self.items["capacity"].setTitle_(f"Battery capacity: {capacity} Wh…" if capacity else "Battery capacity: not set…")
 
     @objc.python_method
     def draw_stations(self, snapshot):
@@ -1212,7 +1498,52 @@ class Controller(NSObject):
             if not item.isSeparatorItem():
                 mark = "✓" if item.state() else ("·" if item.isEnabled() else "x")
                 lines.append(f"      {mark} {item.title()}")
+        for key in ("every", "capacity"):
+            lines.append(f"      settings: {self.items[key].title()}")
+        lines.append("      intervals: " + ", ".join(("✓" if item.state() else "") + item.title() for item in self.interval_items))
+        lines.append("      alerts on: " + ", ".join(key for key, item in self.alert_items.items() if item.state()))
         return "\n".join(lines)
+
+
+def toast_picture(path, dark):
+    from AppKit import NSAppearance, NSBezierPath, NSBitmapImageFileTypePNG, NSBitmapImageRep
+
+    from dashboard import paint_toast
+
+    samples = [
+        ("Power is out", "The Bluetti is running on battery. Battery 87%. About 9 h 29 min left at this load."),
+        ("Power is back", "The outage lasted 1 h 32 min. Battery 64%."),
+        ("Bluetooth is off", "Turn Bluetooth back on so Bluetti Monitor can watch the station."),
+        ("Test notification", "This is how an outage alert will look."),
+    ]
+    heights = [toast_height(title, body) for title, body in samples]
+    size = (TOAST_WIDTH + 24, sum(heights) + 12 * (len(samples) + 1))
+    look = NSAppearance.appearanceNamed_("NSAppearanceNameDarkAqua" if dark else "NSAppearanceNameAqua")
+
+    def paint():
+        NSColor.colorWithCalibratedWhite_alpha_(0.08 if dark else 0.8, 1.0).set()
+        NSBezierPath.fillRect_(((0, 0), size))
+        top = 12
+        for (title, body), height in zip(samples, heights):
+            NSColor.colorWithCalibratedWhite_alpha_(0.2 if dark else 0.96, 1.0).set()
+            NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(((12, top), (TOAST_WIDTH, height)), 16, 16).fill()
+            shift = NSAffineTransform.transform()
+            shift.translateXBy_yBy_(12, top)
+            shift.concat()
+            mood, symbols = TOAST_STYLES.get(title, ("warn", ["exclamationmark.triangle.fill"]))
+            paint_toast(title, body, mood, symbols)
+            back = NSAffineTransform.transform()
+            back.translateXBy_yBy_(-12, -top)
+            back.concat()
+            top += height + 12
+
+    def handler(rect):
+        look.performAsCurrentDrawingAppearance_(paint)
+        return True
+
+    canvas = NSImage.imageWithSize_flipped_drawingHandler_(size, True, handler)
+    output = NSBitmapImageRep.imageRepWithData_(canvas.TIFFRepresentation())
+    output.representationUsingType_properties_(NSBitmapImageFileTypePNG, {}).writeToFile_atomically_(path, True)
 
 
 def picture(controller, path, dark):
@@ -1314,6 +1645,9 @@ def selftest(controller):
         "picker": dict(base, nearby=[("AC1802401000000000", "demo", -60), ("EB3A2301000000111", "other", -72)]),
     }
     folder = sys.argv[sys.argv.index("--pictures") + 1] if "--pictures" in sys.argv else None
+    if folder:
+        toast_picture(str(Path(folder) / "banners-dark.png"), True)
+        toast_picture(str(Path(folder) / "banners-light.png"), False)
     for name, snapshot in cases.items():
         controller.draw(snapshot)
         print(f"== {name}\n{controller.describe()}")
@@ -1414,6 +1748,34 @@ def selftest(controller):
     asyncio.run(paired.handle(("forget",)))
     assert paired.config["station"] is None and paired.config["auto_connect"] is False
     assert paired.snapshot()["data"] is None and json.loads(CONFIG.read_text())["station"] is None
+    quiet = Monitor(dict(settings, alerts={"ac_off": False}), lambda: None, lambda title, body: alerts.append(title))
+    count = len(alerts)
+    quiet.apply(steady)
+    quiet.apply(dict(steady, ctrl_ac=False))
+    assert len(alerts) == count, alerts[count:]
+    other = Monitor(dict(settings), lambda: None, lambda title, body: None)
+    other.apply({"total_battery_percent": 50, "grid_p1_voltage": "229.0", "ac_output_on": True, "ac_output_power": 10})
+    assert other.snapshot()["grid"] is True and other.snapshot()["data"]["ctrl_ac"] is True
+    assert parse_capacity(" 2048 Wh ") == 2048 and parse_capacity("") is None
+    for bad in ("abc", "5", "1e9"):
+        try:
+            parse_capacity(bad)
+            raise AssertionError(bad)
+        except ValueError:
+            pass
+    controller.setInterval_(controller.interval_items[0])
+    controller.toggleAlert_(controller.alert_items["bluetooth"])
+    saved = json.loads(CONFIG.read_text())
+    assert saved["poll_seconds"] == 15 and saved["alerts"] == {"bluetooth": False}, saved
+    assert controller.items["every"].title() == "Check every 15 seconds" and controller.interval_items[0].state() == 1
+    assert controller.alert_items["bluetooth"].state() == 0 and controller.alert_items["outage"].state() == 1
+    box, field = controller.capacity_box()
+    assert "1152" in str(box.informativeText()) and str(field.placeholderString()) == "1152"
+    assert model_of("PR200V22401000000000") == ("PR200V2", "PR100V2") and model_of("AC1802401") == ("AC180", "AC180")
+    assert model_of("iPhone") == (None, None) and model_of("PR200V2") == (None, None)
+    assert station_label({"name": "PR200V22401000000000"}) == "PR200V2 · 2401000000000 · experimental"
+    trial = build_device(EXPERIMENTAL["PR200V2"] + "0")
+    assert [(r.starting_address, r.quantity) for r in plan_registers(trial, 30)] == [(102, 1), (140, 7), (1314, 1)]
     assert station_label(demo) == "AC180 · 2401000000000" and station_label({"name": "EB3A2301000000111"}) == "EB3A · 2301000000111"
     EVENTS, SAMPLES, CONFIG = real_events, real_samples, real_config
     print("selftest ok")

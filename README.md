@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="96" align="right" alt="Bluetti Monitor icon">
+
 # Bluetti Monitor
 
 A macOS menu bar app that watches a Bluetti power station over Bluetooth and tells you when grid power goes off and comes back. It is made for people who run a Bluetti as a UPS.
@@ -25,6 +27,8 @@ It is unofficial and not affiliated with BLUETTI. It only reads from the station
 | Bluetooth is off / blocked | Bluetooth is turned off or the app loses permission |
 | Lost contact with the station | No reading for 10 minutes |
 | Monitoring resumed | Contact returns after one of the two alerts above |
+
+Alerts arrive as macOS notifications. If notifications are turned off for the app in System Settings, it shows its own banner in the top-right corner of the screen instead, with a sound. The Alerts menu says which of the two is in use.
 
 ## Requirements
 
@@ -58,23 +62,48 @@ On first start the app connects to the nearest Bluetti it can see. The "Station"
 
 ## Settings
 
-Settings live in `~/Library/Application Support/Bluetti Monitor/config.json`. Restart the app after editing.
+Everything an everyday user needs is in the "Settings" menu:
+
+| Menu item | What it does |
+|---|---|
+| Check every | How often the station is read: 15 or 30 seconds, 1, 2 or 5 minutes |
+| Alerts | Turn each kind of alert on or off, and send a test notification |
+| Battery capacity | Set the capacity in watt-hours used for the time-left estimate |
+| Show load in menu bar | Show or hide the watts next to the charge |
+| Start at login | Open the app when you log in |
+
+Changes apply at once. A few advanced values live only in `~/Library/Application Support/Bluetti Monitor/config.json` and need a restart:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `poll_seconds` | `60` | Pause between readings |
 | `grid_voltage_threshold` | `100` | Input voltage below this counts as an outage |
 | `voltage_range` | `[195, 250]` | Outside this range the voltage is shown as unstable |
-| `low_battery_alerts` | `[20, 10]` | Charge levels that trigger an alert during an outage |
-| `unreachable_alert_minutes` | `10` | Minutes without a reading before the lost-contact alert, `0` to disable |
-| `capacity_wh` | by model | Battery capacity used for the time-left estimate |
-| `bar_detail` | `true` | Show the load next to the charge in the menu bar |
+| `low_battery_alerts` | `[20, 10]` | Charge levels that trigger the low-battery alert |
+| `unreachable_alert_minutes` | `10` | Minutes without a reading before the lost-contact alert |
+
+## Other Bluetti models
+
+The app can only talk to models that bluetti-bt-lib knows, and it has been tested on an AC180 only. Based on the values each model reports, this is what to expect:
+
+| Models | What to expect |
+|---|---|
+| AC60, AC60P, AC70, AC70P, AC180, AC180P, AC180T, AC300, AC500, AP300, EB3A, EL10, EL30V2, EL100V2, EP500, EP500P, Handsfree 1, PR30V2, PR100V2 | They report input voltage and all four power values, so everything should work as on the AC180. |
+| AC2A, AC2P, AC50B, AC200L, AC200M, AC200PL | They report input power but not input voltage. Grid state is guessed from the watts coming in, which can look like an outage when the battery is full and nothing is plugged in. |
+| EP600, EP760, EP2000 | Battery and grid state only. The power flow stays empty because these report power per phase. |
+| EP800 | Not usable: it reports nothing the app can read grid state from. |
+| PR200V2 (Premium 200 V2) | Experimental and untested. The library does not know this model, so the app reads it with the Premium 100 V2 layout. Values may be missing or wrong. Set the battery capacity under Settings. |
+| Any other model | Not found by the scan. |
+
+Two more differences between models:
+
+- AC70P, AC180T, AP300, Handsfree 1, PR30V2 and PR100V2 do not report whether AC output is on, so the "AC output switched off" alert never fires for them.
+- Rated capacity is built in for the AC2A, AC50B, AC60, AC60P, AC70, AC70P, AC180, AC180P, AC200L, AC200M, AC200PL, EB3A, EL30V2, EL100V2, EP500 and EP500P. For any other model, set it under Settings → Battery capacity.
 
 ## Limits
 
 - It works only while the Mac is awake and within Bluetooth range of the station. An outage that starts while the Mac is asleep is noticed on wake and marked with `~` as an approximate time.
-- An outage shows up within about a minute at the default poll interval. Opening the menu triggers a fresh reading.
-- The time-left figure is an estimate from the charge, the rated capacity and the current load. Rated capacity is known for the AC180 and AC180P. For other models set `capacity_wh`.
+- An outage shows up within about a minute at the default check interval. Opening the menu triggers a fresh reading.
+- The time-left figure is an estimate from the charge, the rated capacity and the current load.
 - Use "Pause monitoring" before connecting with the Bluetti phone app.
 
 ## How it works
@@ -82,6 +111,7 @@ Settings live in `~/Library/Application Support/Bluetti Monitor/config.json`. Re
 - `launcher.c` is a tiny executable that runs `app.py` inside the app bundle, so that macOS treats Bluetooth access as belonging to this app.
 - `app.py` holds the menu bar item, the alerts and the Bluetooth polling.
 - `dashboard.py` draws the card and the menu bar ring.
+- `tools/make_icon.py` draws the app icon into `assets/AppIcon.icns`. Run it with `.venv/bin/python tools/make_icon.py` after changing the design.
 - Readings are kept for 8 days in `samples.csv` and outages in `events.csv`, both next to `config.json`. The log is `~/Library/Logs/Bluetti Monitor.log`.
 - After a failed reading the app drops its connection, and after four failed readings in a row it restarts itself once. This covers a station that stays invisible after the Mac wakes from sleep.
 
