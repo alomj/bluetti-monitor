@@ -957,6 +957,7 @@ class Controller(NSObject):
         self.monitor = None
         self.notifier = None
         self.items = {}
+        self.icons = {}
         self.current = None
         self.shown = None
         self.events_stamp = None
@@ -970,6 +971,7 @@ class Controller(NSObject):
             item.setTarget_(self)
         if icon:
             item.setImage_(NSImage.imageWithSystemSymbolName_accessibilityDescription_(icon, None))
+            self.icons[key] = icon
         menu.addItem_(item)
         self.items[key] = item
         return item
@@ -1796,6 +1798,12 @@ def main():
     application.setActivationPolicy_(1)
     if "--selftest" in sys.argv:
         selftest(Controller.alloc().init())
+        return
+    if "--guide" in sys.argv:
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
+        import guide
+
+        guide.build(Controller.alloc().init(), sys.modules[__name__], sys.argv[sys.argv.index("--guide") + 1])
         return
     SUPPORT.mkdir(parents=True, exist_ok=True)
     guard = (SUPPORT / "instance.lock").open("w")

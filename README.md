@@ -48,6 +48,8 @@ open "Bluetti Monitor.app"
 
 macOS asks once for Bluetooth access. Close the Bluetti phone app first, because the station accepts one Bluetooth connection at a time.
 
+For a step-by-step walkthrough with pictures, including first start, choosing a station, settings, updating and troubleshooting, see the [installation guide](docs/INSTALL.md).
+
 `build.sh` creates a virtual environment, installs the dependencies and builds `Bluetti Monitor.app` in the project folder. The app runs the code from this folder, so keep the folder where it is, and run `build.sh` again if you move it.
 
 To start it at login, use "Start at login" in the menu.
@@ -112,6 +114,7 @@ Two more differences between models:
 - `app.py` holds the menu bar item, the alerts and the Bluetooth polling.
 - `dashboard.py` draws the card and the menu bar ring.
 - `tools/make_icon.py` draws the app icon into `assets/AppIcon.icns`. Run it with `.venv/bin/python tools/make_icon.py` after changing the design.
+- `tools/guide.py` draws the pictures for the installation guide from the app's real menus. Run it with `"Bluetti Monitor.app/Contents/MacOS/BluettiMonitor" --guide docs/guide` after changing the menus.
 - Readings are kept for 8 days in `samples.csv` and outages in `events.csv`, both next to `config.json`. The log is `~/Library/Logs/Bluetti Monitor.log`.
 - After a failed reading the app drops its connection, and after four failed readings in a row it restarts itself once. This covers a station that stays invisible after the Mac wakes from sleep.
 
