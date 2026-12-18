@@ -29,7 +29,7 @@ It is unofficial and not affiliated with BLUETTI. It only reads from the station
 | Lost contact with the station | No reading for 10 minutes |
 | Monitoring resumed | Contact returns after one of the two alerts above |
 
-Alerts arrive as macOS notifications. If notifications are turned off for the app in System Settings, it shows its own banner in the top-right corner of the screen instead, with a sound. The Alerts menu says which of the two is in use.
+Alerts arrive as macOS notifications. If notifications are turned off for the app in System Settings, it shows its own banner in the top-right corner of the screen instead, with a sound. The Alerts tab in Settings says which of the two is in use.
 
 ## Requirements
 
@@ -53,7 +53,7 @@ For a step-by-step walkthrough with pictures, including first start, choosing a 
 
 `build.sh` creates a virtual environment, installs the dependencies and builds `Bluetti Monitor.app` in the project folder. The app runs the code from this folder, so keep the folder where it is, and run `build.sh` again if you move it.
 
-To start it at login, use "Start at login" in the menu.
+To start it at login, turn on "Start at login" in Settings.
 
 ## Choosing a station
 
@@ -65,17 +65,17 @@ On first start the app connects to the nearest Bluetti it can see. The "Station"
 
 ## Settings
 
-Everything an everyday user needs is in the "Settings" menu:
+Choose **Settings…** in the menu. Everything an everyday user needs is in that window, and changes apply at once.
 
-| Menu item | What it does |
+| Setting | What it does |
 |---|---|
 | Check every | How often the station is read: 15 or 30 seconds, 1, 2 or 5 minutes |
-| Alerts | Turn each kind of alert on or off, set the load limit for the high-load alert, and send a test notification |
-| Battery capacity | Set the capacity in watt-hours used for the time-left estimate |
 | Show load in menu bar | Show or hide the watts next to the charge |
 | Start at login | Open the app when you log in |
+| Battery capacity | The capacity in watt-hours used for the time-left estimate |
+| Alerts | A switch for each kind of alert, the load limit for the high-load alert, and a test alert |
 
-Changes apply at once. A few advanced values live only in `~/Library/Application Support/Bluetti Monitor/config.json` and need a restart:
+A few advanced values live only in `~/Library/Application Support/Bluetti Monitor/config.json` and need a restart:
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -100,7 +100,8 @@ The app can only talk to models that bluetti-bt-lib knows, and it has been teste
 Two more differences between models:
 
 - AC70P, AC180T, AP300, Handsfree 1, PR30V2 and PR100V2 do not report whether AC output is on, so the "AC output switched off" alert never fires for them.
-- Rated capacity is built in for the AC2A, AC50B, AC60, AC60P, AC70, AC70P, AC180, AC180P, AC200L, AC200M, AC200PL, EB3A, EL30V2, EL100V2, EP500 and EP500P. For any other model, set it under Settings → Battery capacity.
+- Some AC180P units identify themselves as a plain AC180 over Bluetooth, so the app assumes 1152 Wh. If you have an AC180P, set the capacity to 1440 under Settings… → General → Battery capacity.
+- Rated capacity is built in for the AC2A, AC50B, AC60, AC60P, AC70, AC70P, AC180, AC180P, AC200L, AC200M, AC200PL, EB3A, EL30V2, EL100V2, EP500 and EP500P. For any other model, set it under Settings… → General → Battery capacity.
 
 ## Limits
 
@@ -114,6 +115,7 @@ Two more differences between models:
 - `launcher.c` is a tiny executable that runs `app.py` inside the app bundle, so that macOS treats Bluetooth access as belonging to this app.
 - `app.py` holds the menu bar item, the alerts and the Bluetooth polling.
 - `dashboard.py` draws the card and the menu bar ring.
+- `settings.py` builds the Settings window.
 - `tools/make_icon.py` draws the app icon into `assets/AppIcon.icns`. Run it with `.venv/bin/python tools/make_icon.py` after changing the design.
 - `tools/guide.py` draws the pictures for the installation guide from the app's real menus. Run it with `"Bluetti Monitor.app/Contents/MacOS/BluettiMonitor" --guide docs/guide` after changing the menus.
 - Readings are kept for 8 days in `samples.csv` and outages in `events.csv`, both next to `config.json`. The log is `~/Library/Logs/Bluetti Monitor.log`.

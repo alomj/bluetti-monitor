@@ -61,45 +61,39 @@ You only need this if you own more than one Bluetti, or the app picked the wrong
 
 ## 5. Settings
 
-Everything is under **Settings** in the menu. Changes apply at once.
+Choose **Settings…** in the menu. A window opens with two tabs. Every change applies at once, with no Save button.
 
-<img src="guide/settings.png" width="760" alt="The Settings menu">
+### General
 
-### How often to check
+<img src="guide/settings-general.png" width="520" alt="The General tab of the Settings window">
 
-**Check every** sets how often the station is read. One minute is the default. A shorter interval notices an outage sooner. A longer one uses less power on the Mac. Opening the menu always triggers a fresh reading.
-
-<img src="guide/interval.png" width="860" alt="The Check every menu with five choices">
+- **Check every** sets how often the station is read. One minute is the default. A shorter interval notices an outage sooner. A longer one uses less power on the Mac. Opening the menu always triggers a fresh reading.
+- **Show load in menu bar** shows the watts next to the charge. Turn it off if you want only the ring and the charge.
+- **Start at login** opens the app every time you log in.
+- **Battery capacity** is used for the time-left estimate. For most models the rated capacity is built in and shown here, so you can leave it alone. To change it, click the pencil, type a value in watt-hours and click the checkmark or press Return. Do this only if the rated value is wrong for you, for example with an expansion battery, an aged battery, an AC180P that reports itself as an AC180, or a model the app has no figure for. Save it empty to go back to the rated value.
+- **Open Log** opens the app's log, which helps when something is not working.
 
 ### Alerts
 
-**Alerts** has a switch for each kind of alert. All are on at the start.
+<img src="guide/settings-alerts.png" width="520" alt="The Alerts tab of the Settings window">
 
-**Load limit** sets the high-load alert. If your devices draw more than this many watts while the station is on battery, you get an alert with the time left. Pick one of the values or choose **Custom…** to type your own. While grid power is on there is no alert, but the card shows how long the battery would last at the current load, in amber when the load is over the limit.
+The top group is about how alerts reach you:
 
-<img src="guide/alerts.png" width="900" alt="The Alerts menu with a checkmark next to each alert">
+- **How alerts appear** tells you whether alerts arrive as macOS notifications or as the app's own banner.
+- **Test alert → Send** shows one alert so you can see and hear it.
+- **macOS notifications → Open Settings…** opens System Settings, where you can allow notifications for Bluetti Monitor.
 
-Choose **Send test notification** to see what an alert looks like. If macOS notifications are turned off for the app, the alert appears as the app's own banner in the top-right corner of the screen, with a sound:
+The second group has a switch for each kind of alert. All are on at the start.
+
+**Load limit** belongs to the high-load alert. If your devices draw more than this many watts while the station is on battery, you get an alert with the time left. Click the pencil, type a value and click the checkmark or press Return. While grid power is on there is no alert, but the card shows how long the battery would last at the current load, in amber when the load is over the limit.
+
+If macOS notifications are turned off for the app, an alert appears as the app's own banner in the top-right corner of the screen, with a sound:
 
 <img src="guide/banner.png" width="560" alt="The app's own alert banner">
 
-When the app is using its own banner, the Alerts menu says so and offers **Open notification settings…**, where you can allow notifications for Bluetti Monitor.
-
-### Battery capacity
-
-During an outage the app estimates the time left from the battery capacity. For most models the rated capacity is built in. Choose **Battery capacity…** to type a different value in watt-hours, or to set one for a model the app has no figure for. Leave the field empty to go back to the built-in value.
-
-### Show load in menu bar
-
-Turn this off if you want only the ring and the charge in the menu bar.
-
-### Start at login
-
-Turn this on so the app opens every time you log in.
-
 ## 6. Check that it works
 
-1. Choose **Settings → Alerts → Send test notification** and confirm you see and hear the alert.
+1. Open **Settings…**, go to **Alerts** and press **Send** next to Test alert. Confirm you see and hear the alert.
 2. Optional: unplug the station from the wall for a minute. Within the check interval you should get "Power is out", the ring in the menu bar turns red, and the load next to it is replaced by the estimated time left. Plug it back in and you should get "Power is back". The outage then appears in red on the timeline and under **Recent outages**.
 
 ## Updating
@@ -116,7 +110,7 @@ macOS may ask for Bluetooth access again after a rebuild.
 
 ## Uninstalling
 
-1. Turn off **Settings → Start at login**, then choose **Quit Bluetti Monitor**.
+1. Open **Settings…** and turn off **Start at login**, then choose **Quit Bluetti Monitor**.
 2. Delete the `bluetti-monitor` folder.
 3. Delete the app's data and log if you do not want to keep them:
 
@@ -135,11 +129,11 @@ macOS may ask for Bluetooth access again after a rebuild.
 | "Bluetooth is off" | Turn Bluetooth on in Control Centre. |
 | "Bluetooth access is blocked" | Open System Settings → Privacy & Security → Bluetooth and turn on Bluetti Monitor. |
 | "Station not reachable" after the Mac wakes up | Wait a few minutes. The app restarts itself once if the station stays invisible. Quitting and reopening it also helps. |
-| No alert appears | Use **Send test notification**. Check that the alert is switched on under **Alerts**, and that a Focus mode is not hiding macOS notifications. |
-| The time left looks wrong | Set the real capacity under **Settings → Battery capacity…**. |
+| No alert appears | Send a test alert from **Settings… → Alerts**. Check that the alert's switch is on, and that a Focus mode is not hiding macOS notifications. |
+| The time left looks wrong | Set the real capacity under **Settings… → General → Battery capacity**. |
 
-The log is at `~/Library/Logs/Bluetti Monitor.log`. **Settings → Open log** opens it.
+The log is at `~/Library/Logs/Bluetti Monitor.log`. **Settings… → General → Open Log** opens it.
 
 ---
 
-The pictures in this guide are drawn by the app's own preview code with a made-up station, using `tools/guide.py`. They show the real menus, but they are not captures of a live screen.
+The pictures in this guide are drawn by the app's own preview code with a made-up station, using `tools/guide.py`. They show the real menus and the real Settings window, but they are not captures of a live screen. In the window pictures the switches look grey because the window is drawn off screen; on your Mac a switch that is on is coloured.

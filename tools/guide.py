@@ -282,6 +282,34 @@ def banner(app, path):
     picture(path, (width, height), draw)
 
 
+def window(panel, index, path):
+    shot = panel.capture(index)
+    size = shot.size()
+    edge = 44
+    width, height = size.width + edge * 2, size.height + edge * 2
+
+    def draw():
+        fill(NSBezierPath.bezierPathWithRect_(((0, 0), (width, height))), rgb(24, 31, 43))
+        frame = rounded(edge, edge, size.width, size.height, 13)
+        NSGraphicsContext.saveGraphicsState()
+        shadow = NSShadow.alloc().init()
+        shadow.setShadowColor_(NSColor.blackColor().colorWithAlphaComponent_(0.5))
+        shadow.setShadowBlurRadius_(30)
+        shadow.setShadowOffset_((0, -12))
+        shadow.set()
+        fill(frame, rgb(38, 40, 46))
+        NSGraphicsContext.restoreGraphicsState()
+        frame.setLineWidth_(1)
+        ink(0.14).setStroke()
+        frame.stroke()
+        fill(NSBezierPath.bezierPathWithOvalInRect_(((edge + 13, edge + 12), (12, 12))), rgb(255, 95, 87))
+        shot.drawInRect_fromRect_operation_fraction_respectFlipped_hints_(
+            ((edge, edge), (size.width, size.height)), ((0, 0), (0, 0)), 2, 1.0, True, None
+        )
+
+    picture(path, (width, height), draw)
+
+
 def build(controller, app, folder):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
@@ -290,9 +318,11 @@ def build(controller, app, folder):
     controller.config = dict(app.DEFAULTS, station=demo)
     ready = demo_snapshot(now)
     scene(controller, ready, [], folder / "connected.png")
-    scene(controller, ready, ["Settings"], folder / "settings.png")
-    scene(controller, ready, ["Settings", "Check every"], folder / "interval.png")
-    scene(controller, ready, ["Settings", "Alerts"], folder / "alerts.png")
+    import settings
+
+    panel = settings.SettingsPanel(controller, app)
+    window(panel, 0, folder / "settings-general.png")
+    window(panel, 1, folder / "settings-alerts.png")
     nearby = dict(ready, nearby=[("AC1802401000000000", "demo", -60), ("EB3A2301000000111", "other", -72)])
     scene(controller, nearby, ["Station"], folder / "station.png")
     controller.config = dict(app.DEFAULTS, station=None)

@@ -20,6 +20,8 @@ from AppKit import (
     NSMutableParagraphStyle,
     NSParagraphStyleAttributeName,
     NSShadow,
+    NSTextAlignmentLeft,
+    NSTextAlignmentRight,
     NSView,
 )
 
@@ -288,7 +290,7 @@ def draw_extras(extras, x, y, fade):
 def draw_timeline(timeline, x, y, width):
     text("LAST 24 HOURS", 9.5, SEMIBOLD, ink(0.42), kern=0.6).drawAtPoint_((x + 2, y))
     color = tone("bad") if timeline["alert"] else ink(0.5)
-    text(timeline["summary"], 11, REGULAR, color, align=1).drawInRect_(((x + width / 2, y - 1), (width / 2 - 2, 14)))
+    text(timeline["summary"], 11, REGULAR, color, align=NSTextAlignmentRight).drawInRect_(((x + width / 2, y - 1), (width / 2 - 2, 14)))
     top = y + 19
     track = rounded(x, top, width, 10, 5)
     fill(track, ink(0.07))
@@ -317,7 +319,7 @@ def draw_strip(settings, x, y, width, fade):
             fill(NSBezierPath.bezierPathWithRect_(((left, y + 11), (1, STRIP - 22))), ink(0.08))
         text(caption, 9.5, SEMIBOLD, ink(0.42 * fade), kern=0.6).drawAtPoint_((left + 13, y + 9))
         if state is None:
-            text(value, 12.5, SEMIBOLD, ink(0.9 * fade), align=0).drawInRect_(((left + 13, y + 24), (cell - 18, 16)))
+            text(value, 12.5, SEMIBOLD, ink(0.9 * fade), align=NSTextAlignmentLeft).drawInRect_(((left + 13, y + 24), (cell - 18, 16)))
         elif state:
             fill(disc(left + 16.5, y + 32, 3.5), tone("teal", fade))
             text(value, 12.5, SEMIBOLD, tone("teal", fade)).drawAtPoint_((left + 25, y + 24))
@@ -346,7 +348,7 @@ def compose(model, draw):
         label.drawAtPoint_((PAD + 26, y + (26 - label_size.height) / 2))
         room = inner - pill - 10
         if model["since"] and room > 40:
-            text(model["since"], 11.5, REGULAR, ink(0.5), align=1).drawInRect_(
+            text(model["since"], 11.5, REGULAR, ink(0.5), align=NSTextAlignmentRight).drawInRect_(
                 ((PAD + pill + 10, y + 6), (room, 15))
             )
     y += 26
@@ -391,9 +393,9 @@ def compose(model, draw):
     if model["footer_left"] or model["footer_right"]:
         y += 14
         if draw:
-            text(model["footer_left"], 10.5, REGULAR, ink(0.32), align=0).drawInRect_(((PAD + 2, y), (inner / 2, 14)))
+            text(model["footer_left"], 10.5, REGULAR, ink(0.32), align=NSTextAlignmentLeft).drawInRect_(((PAD + 2, y), (inner / 2, 14)))
             color = tone("warn") if model.get("footer_warn") else ink(0.32)
-            text(model["footer_right"], 10.5, REGULAR, color, align=1).drawInRect_(
+            text(model["footer_right"], 10.5, REGULAR, color, align=NSTextAlignmentRight).drawInRect_(
                 ((PAD + inner / 2, y), (inner / 2 - 2, 14))
             )
         y += 14

@@ -994,6 +994,7 @@ class Controller(NSObject):
         self.notifier = None
         self.items = {}
         self.icons = {}
+        self.settings = None
         self.current = None
         self.shown = None
         self.events_stamp = None
@@ -1036,39 +1037,7 @@ class Controller(NSObject):
         station = self.add(self.menu, "station", "Station", icon="antenna.radiowaves.left.and.right")
         self.stations = self.submenu(station)
         self.stations_stamp = None
-        panel = self.submenu(self.add(self.menu, "settings", "Settings", icon="gearshape"))
-        every = self.submenu(self.add(panel, "every", "Check every", icon="timer"))
-        self.interval_items = []
-        for seconds, title in INTERVALS:
-            item = self.add(every, f"every-{seconds}", title, "setInterval:")
-            item.setTag_(seconds)
-            self.interval_items.append(item)
-        alerts = self.submenu(self.add(panel, "alerts", "Alerts", icon="bell"))
-        self.add(alerts, "native-note", "macOS notifications are off, using the app's own banner").setEnabled_(False)
-        self.add(alerts, "native-open", "Open notification settings…", "openNotificationSettings:")
-        self.native_divider = NSMenuItem.separatorItem()
-        alerts.addItem_(self.native_divider)
-        self.alert_items = {}
-        for key, title in ALERTS:
-            item = self.add(alerts, f"alert-{key}", title, "toggleAlert:")
-            item.setRepresentedObject_(key)
-            self.alert_items[key] = item
-        limits = self.submenu(self.add(alerts, "limit", "Load limit"))
-        self.limit_items = []
-        for watts in LOAD_LIMITS:
-            item = self.add(limits, f"limit-{watts}", f"{watts} W", "setLoadLimit:")
-            item.setTag_(watts)
-            self.limit_items.append(item)
-        limits.addItem_(NSMenuItem.separatorItem())
-        self.add(limits, "limit-custom", "Custom…", "editLoadLimit:")
-        alerts.addItem_(NSMenuItem.separatorItem())
-        self.add(alerts, "test", "Send test notification", "testNotification:")
-        self.add(panel, "capacity", "Battery capacity…", "editCapacity:", "battery.100percent")
-        self.add(panel, "detail", "Show load in menu bar", "toggleDetail:", "gauge.with.dots.needle.33percent")
-        self.add(panel, "login", "Start at login", "toggleLogin:", "power")
-        panel.addItem_(NSMenuItem.separatorItem())
-        self.add(panel, "refresh", "Refresh now", "refresh:", "arrow.clockwise")
-        self.add(panel, "log", "Open log", "openLog:", "doc.text")
+        self.add(self.menu, "settings", "Settings…", "openSettings:", "gearshape")
         self.menu.addItem_(NSMenuItem.separatorItem())
         self.add(self.menu, "quit", f"Quit {APP_NAME}", "quit:")
         self.menu.setDelegate_(self)
@@ -1082,6 +1051,8 @@ class Controller(NSObject):
         NSWorkspace.sharedWorkspace().notificationCenter().addObserver_selector_name_object_(
             self, "woke:", "NSWorkspaceDidWakeNotification", None
         )
+        if "--open-settings" in sys.argv:
+            AppHelper.callLater(2, self.openSettings_, None)
         if "--notify-test" in sys.argv:
             threading.Timer(
                 3, self.notifier.send, ("Test notification", "This is how an outage alert will look.")
@@ -1128,106 +1099,30 @@ class Controller(NSObject):
     def tick_(self, timer):
         self.render()
 
-    def refresh_(self, sender):
-        self.monitor.poke()
-
     def togglePause_(self, sender):
         self.monitor.paused = not self.monitor.paused
         self.monitor.poke()
         self.render()
 
-    def toggleLogin_(self, sender):
-        if AGENT.exists():
-            AGENT.unlink()
-        else:
-            AGENT.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "Label": AGENT_LABEL,
-                "ProgramArguments": ["/usr/bin/open", "-g", str(NSBundle.mainBundle().bundlePath())],
-                "RunAtLoad": True,
-            }
-            AGENT.write_bytes(plistlib.dumps(payload))
-        self.render()
-
-    def setInterval_(self, sender):
-        self.config["poll_seconds"] = int(sender.tag())
-        save_config(self.config)
-        if self.monitor is not None:
-            self.monitor.poke()
-        self.render()
-
-    def toggleAlert_(self, sender):
-        key = str(sender.representedObject())
-        alerts = dict(self.config.get("alerts") or {})
-        alerts[key] = not alerts.get(key, True)
-        self.config["alerts"] = alerts
-        save_config(self.config)
-        self.render()
-
     @objc.python_method
-    def number_box(self, title, hint, current, placeholder):
-        box = NSAlert.alloc().init()
-        box.setMessageText_(title)
-        box.setInformativeText_(hint)
-        field = NSTextField.alloc().initWithFrame_(((0, 0), (230, 24)))
-        field.setStringValue_("" if current is None else str(current))
-        field.setPlaceholderString_(placeholder)
-        box.setAccessoryView_(field)
-        box.addButtonWithTitle_("Save")
-        box.addButtonWithTitle_("Cancel")
-        box.window().setInitialFirstResponder_(field)
-        return box, field
-
-    @objc.python_method
-    def capacity_box(self):
-        station = self.config.get("station") or {}
-        default = CAPACITY_WH.get(station.get("type"))
-        hint = "Rated capacity in watt-hours. It is used for the time-left estimate during an outage."
-        if default:
-            hint += f" Leave it empty to use {default} Wh, the rated value for the {station['type']}."
-        return self.number_box(
-            "Battery capacity", hint, self.config.get("capacity_wh"), f"{default}" if default else "for example 1152"
-        )
-
-    @objc.python_method
-    def limit_box(self):
-        hint = "You get an alert when your devices draw more than this many watts while the station is on battery."
-        return self.number_box("Load limit", hint, self.config.get("high_load_watts"), "for example 500")
-
-    @objc.python_method
-    def ask_number(self, box, field, key, unit, low, high):
-        NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
-        if box.runModal() != 1000:
+    def set_login(self, enabled):
+        if not enabled:
+            AGENT.unlink(missing_ok=True)
             return
-        try:
-            value = parse_number(str(field.stringValue()), unit, low, high)
-        except ValueError:
-            NSBeep()
-            return
-        if value is None and key == "high_load_watts":
-            NSBeep()
-            return
-        self.config[key] = value
-        save_config(self.config)
-        self.render()
+        AGENT.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "Label": AGENT_LABEL,
+            "ProgramArguments": ["/usr/bin/open", "-g", str(NSBundle.mainBundle().bundlePath())],
+            "RunAtLoad": True,
+        }
+        AGENT.write_bytes(plistlib.dumps(payload))
 
-    def editCapacity_(self, sender):
-        box, field = self.capacity_box()
-        self.ask_number(box, field, "capacity_wh", "wh", 50, 100000)
+    def openSettings_(self, sender):
+        if self.settings is None:
+            import settings
 
-    def editLoadLimit_(self, sender):
-        box, field = self.limit_box()
-        self.ask_number(box, field, "high_load_watts", "w", 50, 20000)
-
-    def setLoadLimit_(self, sender):
-        self.config["high_load_watts"] = int(sender.tag())
-        save_config(self.config)
-        self.render()
-
-    def toggleDetail_(self, sender):
-        self.config["bar_detail"] = not self.config.get("bar_detail", True)
-        save_config(self.config)
-        self.render()
+            self.settings = settings.SettingsPanel(self, sys.modules[__name__])
+        self.settings.show()
 
     def scanStations_(self, sender):
         self.monitor.ask("scan")
@@ -1480,26 +1375,8 @@ class Controller(NSObject):
         self.draw_history()
         self.draw_stations(snapshot)
         self.items["pause"].setState_(1 if self.monitor is not None and self.monitor.paused else 0)
-        self.items["login"].setState_(1 if AGENT.exists() else 0)
-        self.items["detail"].setState_(1 if self.config.get("bar_detail", True) else 0)
-        seconds = self.config["poll_seconds"]
-        label = dict(INTERVALS).get(seconds, f"{seconds} seconds")
-        self.items["every"].setTitle_(f"Check every {label}")
-        for item in self.interval_items:
-            item.setState_(1 if item.tag() == seconds else 0)
-        native = self.notifier is None or self.notifier.native or self.notifier.status is None
-        for item in (self.items["native-note"], self.items["native-open"], self.native_divider):
-            item.setHidden_(native)
-        chosen = self.config.get("alerts") or {}
-        for key, item in self.alert_items.items():
-            item.setState_(1 if chosen.get(key, True) else 0)
-        limit = self.config.get("high_load_watts") or 0
-        self.alert_items["high_load"].setTitle_(f"High load on battery, over {limit} W")
-        self.items["limit"].setTitle_(f"Load limit: {limit} W")
-        for item in self.limit_items:
-            item.setState_(1 if item.tag() == limit else 0)
-        capacity = capacity_of(self.config)
-        self.items["capacity"].setTitle_(f"Battery capacity: {capacity} Wh…" if capacity else "Battery capacity: not set…")
+        if self.settings is not None:
+            self.settings.touch()
 
     @objc.python_method
     def draw_stations(self, snapshot):
@@ -1595,10 +1472,6 @@ class Controller(NSObject):
             if not item.isSeparatorItem():
                 mark = "✓" if item.state() else ("·" if item.isEnabled() else "x")
                 lines.append(f"      {mark} {item.title()}")
-        for key in ("every", "capacity"):
-            lines.append(f"      settings: {self.items[key].title()}")
-        lines.append("      intervals: " + ", ".join(("✓" if item.state() else "") + item.title() for item in self.interval_items))
-        lines.append("      alerts on: " + ", ".join(key for key, item in self.alert_items.items() if item.state()))
         return "\n".join(lines)
 
 
@@ -1867,11 +1740,6 @@ def selftest(controller):
     loaded.apply(dict(hot, ac_input_voltage="0.0"))
     assert len(told) == 2, told
     assert parse_number("750 W", "w", 50, 20000) == 750
-    box, field = controller.limit_box()
-    assert str(field.stringValue()) == "500"
-    controller.setLoadLimit_(controller.limit_items[2])
-    assert controller.config["high_load_watts"] == 800 and controller.items["limit"].title() == "Load limit: 800 W"
-    assert controller.alert_items["high_load"].title() == "High load on battery, over 800 W"
     EVENTS = Path(tempfile.mkdtemp()) / "events.csv"
     SAMPLES = EVENTS.parent / "samples.csv"
     quiet = Monitor(dict(settings, alerts={"ac_off": False}), lambda: None, lambda title, body: alerts.append(title))
@@ -1889,14 +1757,41 @@ def selftest(controller):
             raise AssertionError(bad)
         except ValueError:
             pass
-    controller.setInterval_(controller.interval_items[0])
-    controller.toggleAlert_(controller.alert_items["bluetooth"])
+    import settings
+
+    panel = settings.SettingsPanel(controller, sys.modules[__name__])
+    panel.build()
+    panel.sync()
+    assert str(panel.interval.titleOfSelectedItem()) == "1 minute" and str(panel.limit.field.stringValue()) == "500"
+    assert str(panel.capacity.field.stringValue()) == "1152" and all(item.state() == 1 for item in panel.switches.values())
+    assert not panel.capacity.field.isEditable() and str(panel.capacity.button.toolTip()) == "Edit"
+    panel.set_interval(15)
+    panel.set_alert("bluetooth", False)
+    panel.set_detail(False)
+    panel.capacity.press()
+    assert panel.capacity.field.isEditable() and str(panel.capacity.button.toolTip()) == "Save"
+    assert str(panel.capacity.field.stringValue()) == "" and str(panel.capacity.field.placeholderString()) == "1152"
+    panel.capacity.field.setStringValue_("abc")
+    panel.capacity.press()
+    assert panel.capacity.editing and controller.config["capacity_wh"] is None
+    panel.capacity.field.setStringValue_("2048")
+    panel.capacity.press()
+    assert not panel.capacity.editing and str(panel.capacity.field.stringValue()) == "2048"
+    panel.limit.press()
+    panel.limit.field.setStringValue_("800 W")
+    panel.limit.commit()
+    assert not panel.limit.editing and str(panel.limit.field.stringValue()) == "800"
     saved = json.loads(CONFIG.read_text())
     assert saved["poll_seconds"] == 15 and saved["alerts"] == {"bluetooth": False}, saved
-    assert controller.items["every"].title() == "Check every 15 seconds" and controller.interval_items[0].state() == 1
-    assert controller.alert_items["bluetooth"].state() == 0 and controller.alert_items["outage"].state() == 1
-    box, field = controller.capacity_box()
-    assert "1152" in str(box.informativeText()) and str(field.placeholderString()) == "1152"
+    assert saved["high_load_watts"] == 800 and saved["capacity_wh"] == 2048 and saved["bar_detail"] is False, saved
+    assert panel.set_limit("abc") is False and panel.set_capacity("") is True
+    assert controller.config["high_load_watts"] == 800 and controller.config["capacity_wh"] is None
+    panel.sync()
+    assert str(panel.interval.titleOfSelectedItem()) == "15 seconds" and panel.switches["bluetooth"].state() == 0
+    assert str(panel.limit.field.stringValue()) == "800" and str(panel.capacity.field.stringValue()) == "1152"
+    panel.choose(1)
+    assert panel.panes[0].isHidden() and not panel.panes[1].isHidden()
+    controller.config = dict(DEFAULTS, station=demo)
     assert model_of("PR200V22401000000000") == ("PR200V2", "PR100V2") and model_of("AC1802401") == ("AC180", "AC180")
     assert model_of("iPhone") == (None, None) and model_of("PR200V2") == (None, None)
     assert station_label({"name": "PR200V22401000000000"}) == "PR200V2 · 2401000000000 · experimental"
