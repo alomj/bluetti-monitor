@@ -12,8 +12,8 @@ It is unofficial and not affiliated with BLUETTI. It only reads from the station
 
 ## What it shows
 
-- **Menu bar:** a small battery ring, the charge and the current load. During an outage the item turns red and shows the estimated time left.
-- **Card:** grid voltage and frequency, battery state, a grid → battery → devices power flow, and the charging and ECO settings.
+- **Menu bar:** a small battery ring, the charge and the current load. During an outage the ring turns red and the load is replaced by the estimated time left.
+- **Card:** grid voltage and frequency, battery state, how long the battery would last at the current load, a grid → battery → devices power flow, and the charging and ECO settings.
 - **Timeline:** the last 24 hours, green where power was on, red where it was out, grey where the app was not watching.
 - **Recent outages:** start, end and length of each outage it saw.
 
@@ -23,6 +23,7 @@ It is unofficial and not affiliated with BLUETTI. It only reads from the station
 |---|---|
 | Power is out / Power is back | Grid voltage drops below or rises above the threshold |
 | Battery is getting low | Charge passes 20% and 10% during an outage |
+| High load on battery | Your devices draw more than the load limit while the station is on battery. The limit is 500 W unless you change it |
 | AC output switched off | The station's AC output turns off, for example through ECO mode |
 | Bluetooth is off / blocked | Bluetooth is turned off or the app loses permission |
 | Lost contact with the station | No reading for 10 minutes |
@@ -69,7 +70,7 @@ Everything an everyday user needs is in the "Settings" menu:
 | Menu item | What it does |
 |---|---|
 | Check every | How often the station is read: 15 or 30 seconds, 1, 2 or 5 minutes |
-| Alerts | Turn each kind of alert on or off, and send a test notification |
+| Alerts | Turn each kind of alert on or off, set the load limit for the high-load alert, and send a test notification |
 | Battery capacity | Set the capacity in watt-hours used for the time-left estimate |
 | Show load in menu bar | Show or hide the watts next to the charge |
 | Start at login | Open the app when you log in |

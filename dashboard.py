@@ -228,6 +228,9 @@ def draw_hero(model, x, y, fade):
         if suffix:
             line.appendAttributedString_(text("  " + suffix, 12.5, MEDIUM, ink(0.45 * fade), rounded=True))
         line.drawAtPoint_((x, top + 14))
+    if model.get("backup") and len(model["hero"]) > 1:
+        shade = tone("warn", fade) if model.get("strained") else ink(0.5 * fade)
+        text(model["backup"], 11, REGULAR, shade).drawAtPoint_((x, y + block + 49))
 
 
 def connector(start, end, y, color):
@@ -360,7 +363,7 @@ def compose(model, draw):
         if draw:
             draw_ring(model, PAD + 2, y, fade)
             draw_hero(model, PAD + RING + 26, y, fade)
-        y += RING
+        y += RING + (8 if model.get("backup") else 0)
 
     if model["flow"]:
         y += 18

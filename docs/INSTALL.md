@@ -75,6 +75,8 @@ Everything is under **Settings** in the menu. Changes apply at once.
 
 **Alerts** has a switch for each kind of alert. All are on at the start.
 
+**Load limit** sets the high-load alert. If your devices draw more than this many watts while the station is on battery, you get an alert with the time left. Pick one of the values or choose **Custom…** to type your own. While grid power is on there is no alert, but the card shows how long the battery would last at the current load, in amber when the load is over the limit.
+
 <img src="guide/alerts.png" width="900" alt="The Alerts menu with a checkmark next to each alert">
 
 Choose **Send test notification** to see what an alert looks like. If macOS notifications are turned off for the app, the alert appears as the app's own banner in the top-right corner of the screen, with a sound:
@@ -98,7 +100,7 @@ Turn this on so the app opens every time you log in.
 ## 6. Check that it works
 
 1. Choose **Settings → Alerts → Send test notification** and confirm you see and hear the alert.
-2. Optional: unplug the station from the wall for a minute. Within the check interval you should get "Power is out", the menu bar item turns red, and the card shows the estimated time left. Plug it back in and you should get "Power is back". The outage then appears in red on the timeline and under **Recent outages**.
+2. Optional: unplug the station from the wall for a minute. Within the check interval you should get "Power is out", the ring in the menu bar turns red, and the load next to it is replaced by the estimated time left. Plug it back in and you should get "Power is back". The outage then appears in red on the timeline and under **Recent outages**.
 
 ## Updating
 

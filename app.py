@@ -69,6 +69,7 @@ DEFAULTS = {
     "bar_detail": True,
     "unreachable_alert_minutes": 10,
     "low_battery_alerts": [20, 10],
+    "high_load_watts": 500,
     "voltage_range": [195, 250],
     "auto_connect": True,
     "alerts": {},
@@ -102,10 +103,13 @@ INTERVALS = [(15, "15 seconds"), (30, "30 seconds"), (60, "1 minute"), (120, "2 
 ALERTS = [
     ("outage", "Power outage and return"),
     ("low_battery", "Low battery during an outage"),
+    ("high_load", "High load on battery"),
     ("ac_off", "AC output switched off"),
     ("lost_contact", "Lost contact with the station"),
     ("bluetooth", "Bluetooth problems"),
 ]
+
+LOAD_LIMITS = [300, 500, 800, 1000, 1500]
 
 ALIASES = [
     ("ac_input_voltage", "grid_p1_voltage"),
@@ -372,14 +376,22 @@ def capacity_of(config):
     return CAPACITY_WH.get(station.get("type"))
 
 
-def parse_capacity(text):
-    text = text.strip().lower().replace("wh", "").replace(",", ".").strip()
+def parse_number(text, unit, low, high):
+    text = text.strip().lower().replace(unit, "").replace(",", ".").strip()
     if not text:
         return None
     value = int(float(text))
-    if not 50 <= value <= 100000:
+    if not low <= value <= high:
         raise ValueError(text)
     return value
+
+
+def parse_capacity(text):
+    return parse_number(text, "wh", 50, 100000)
+
+
+def load_of(data):
+    return (number(data.get("ac_output_power")) or 0) + (number(data.get("dc_output_power")) or 0)
 
 
 def seconds_left(data, capacity_wh):
@@ -417,6 +429,7 @@ class Monitor:
         self.lost_since = None
         self.lost_alerted = False
         self.low_alerted = set()
+        self.load_alerted = False
         self.resume_due = False
         self.paused = False
         self.reader = None
@@ -485,6 +498,7 @@ class Monitor:
         self.signal = asyncio.Event()
         while True:
             found = False
+            cycle = time.time()
             try:
                 while self.commands:
                     await self.handle(self.commands.popleft())
@@ -504,7 +518,12 @@ class Monitor:
                 self.update(status="error", message=str(error))
             if not found and not self.commands:
                 self.signal.clear()
-                await self.pause_for(3600 if self.paused else self.config["poll_seconds"])
+                wanted = 3600 if self.paused else self.config["poll_seconds"]
+                began = time.time()
+                await self.pause_for(wanted)
+                waited = time.time() - began
+                if waited > wanted * 1.3 + 5:
+                    logging.warning("waited %.0f s, wanted %s s (cycle before it took %.1f s)", waited, wanted, began - cycle)
 
     async def handle(self, command):
         kind = command[0]
@@ -698,6 +717,18 @@ class Monitor:
         before, after = (previous or {}).get("ctrl_ac"), data.get("ctrl_ac")
         if before is True and after is False:
             self.alert("ac_off", "AC output switched off", "Devices plugged into the Bluetti have no power now.")
+        limit = self.config.get("high_load_watts") or 0
+        load = load_of(data)
+        if grid is False and limit and load >= limit:
+            if not self.load_alerted:
+                self.load_alerted = True
+                body = f"Devices are drawing {load:.0f} W from the battery, above your {limit} W limit."
+                left = seconds_left(data, capacity_of(self.config))
+                if left:
+                    body += f" About {fmt_duration(left)} left at this load."
+                self.alert("high_load", "High load on battery", body)
+        elif grid is not False or load < limit * 0.8:
+            self.load_alerted = False
         soc = number(data.get("total_battery_percent"))
         if grid is not False or soc is None:
             self.low_alerted.clear()
@@ -784,8 +815,13 @@ class Monitor:
             left = seconds_left(data, capacity_of(self.config))
             if left:
                 battery += f" About {fmt_duration(left)} left at this load."
+            limit = self.config.get("high_load_watts") or 0
+            heavy = limit and load_of(data) >= limit and (self.config.get("alerts") or {}).get("high_load", True)
+            if heavy:
+                battery += f" The load is {load_of(data):.0f} W, above your {limit} W limit."
             logging.info("grid OFF (exact=%s)", exact)
-            self.alert("outage", "Power is out", body + battery)
+            if self.alert("outage", "Power is out", body + battery) and heavy:
+                self.load_alerted = True
 
 
 def make_delegate():
@@ -1017,6 +1053,14 @@ class Controller(NSObject):
             item = self.add(alerts, f"alert-{key}", title, "toggleAlert:")
             item.setRepresentedObject_(key)
             self.alert_items[key] = item
+        limits = self.submenu(self.add(alerts, "limit", "Load limit"))
+        self.limit_items = []
+        for watts in LOAD_LIMITS:
+            item = self.add(limits, f"limit-{watts}", f"{watts} W", "setLoadLimit:")
+            item.setTag_(watts)
+            self.limit_items.append(item)
+        limits.addItem_(NSMenuItem.separatorItem())
+        self.add(limits, "limit-custom", "Custom…", "editLoadLimit:")
         alerts.addItem_(NSMenuItem.separatorItem())
         self.add(alerts, "test", "Send test notification", "testNotification:")
         self.add(panel, "capacity", "Battery capacity…", "editCapacity:", "battery.100percent")
@@ -1121,34 +1165,62 @@ class Controller(NSObject):
         self.render()
 
     @objc.python_method
-    def capacity_box(self):
-        station = self.config.get("station") or {}
-        default = CAPACITY_WH.get(station.get("type"))
+    def number_box(self, title, hint, current, placeholder):
         box = NSAlert.alloc().init()
-        box.setMessageText_("Battery capacity")
-        hint = "Rated capacity in watt-hours. It is used for the time-left estimate during an outage."
-        if default:
-            hint += f" Leave it empty to use {default} Wh, the rated value for the {station['type']}."
+        box.setMessageText_(title)
         box.setInformativeText_(hint)
         field = NSTextField.alloc().initWithFrame_(((0, 0), (230, 24)))
-        field.setStringValue_(str(self.config["capacity_wh"]) if self.config.get("capacity_wh") else "")
-        field.setPlaceholderString_(f"{default}" if default else "for example 1152")
+        field.setStringValue_("" if current is None else str(current))
+        field.setPlaceholderString_(placeholder)
         box.setAccessoryView_(field)
         box.addButtonWithTitle_("Save")
         box.addButtonWithTitle_("Cancel")
         box.window().setInitialFirstResponder_(field)
         return box, field
 
-    def editCapacity_(self, sender):
-        box, field = self.capacity_box()
+    @objc.python_method
+    def capacity_box(self):
+        station = self.config.get("station") or {}
+        default = CAPACITY_WH.get(station.get("type"))
+        hint = "Rated capacity in watt-hours. It is used for the time-left estimate during an outage."
+        if default:
+            hint += f" Leave it empty to use {default} Wh, the rated value for the {station['type']}."
+        return self.number_box(
+            "Battery capacity", hint, self.config.get("capacity_wh"), f"{default}" if default else "for example 1152"
+        )
+
+    @objc.python_method
+    def limit_box(self):
+        hint = "You get an alert when your devices draw more than this many watts while the station is on battery."
+        return self.number_box("Load limit", hint, self.config.get("high_load_watts"), "for example 500")
+
+    @objc.python_method
+    def ask_number(self, box, field, key, unit, low, high):
         NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
         if box.runModal() != 1000:
             return
         try:
-            self.config["capacity_wh"] = parse_capacity(str(field.stringValue()))
+            value = parse_number(str(field.stringValue()), unit, low, high)
         except ValueError:
             NSBeep()
             return
+        if value is None and key == "high_load_watts":
+            NSBeep()
+            return
+        self.config[key] = value
+        save_config(self.config)
+        self.render()
+
+    def editCapacity_(self, sender):
+        box, field = self.capacity_box()
+        self.ask_number(box, field, "capacity_wh", "wh", 50, 100000)
+
+    def editLoadLimit_(self, sender):
+        box, field = self.limit_box()
+        self.ask_number(box, field, "high_load_watts", "w", 50, 20000)
+
+    def setLoadLimit_(self, sender):
+        self.config["high_load_watts"] = int(sender.tag())
         save_config(self.config)
         self.render()
 
@@ -1248,6 +1320,14 @@ class Controller(NSObject):
             else:
                 hero.append(("BATTERY", "Plugged in", "", None))
 
+        backup, strained = "", False
+        if grid and soc is not None:
+            lasting = seconds_left(data, capacity_of(self.config))
+            if lasting:
+                backup = f"≈ {fmt_duration(lasting)} of backup at this load"
+                limit = self.config.get("high_load_watts") or 0
+                strained = bool(limit) and load_of(data) >= limit
+
         flow = None
         extras = []
         if data:
@@ -1332,6 +1412,8 @@ class Controller(NSObject):
             "soc": None if soc is None else int(soc),
             "plugged": bool(grid),
             "hero": hero,
+            "backup": backup,
+            "strained": strained,
             "flow": flow,
             "extras": extras,
             "timeline": timeline,
@@ -1350,17 +1432,23 @@ class Controller(NSObject):
 
         grid = snapshot["grid"]
         level = number(soc)
+        button = self.item.button()
+        alarm = None
+        if outage:
+            looks = ["NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"]
+            dark = button.effectiveAppearance().bestMatchFromAppearancesWithNames_(looks) == looks[1]
+            shade = (1.0, 0.47, 0.42) if dark else (0.80, 0.17, 0.14)
+            alarm = NSColor.colorWithSRGBRed_green_blue_alpha_(shade[0], shade[1], shade[2], 1.0)
         if level is not None and status in ("ok", "offline"):
-            image = bar_icon(level, bool(grid), NSColor.systemRedColor() if outage else None)
+            image = bar_icon(level, bool(grid), alarm)
         else:
             image = NSImage.imageWithSystemSymbolName_accessibilityDescription_(SYMBOLS.get(status, "bolt"), APP_NAME)
             if image is not None:
                 image.setTemplate_(True)
-        button = self.item.button()
         button.setImage_(image)
         size = NSFont.menuBarFontOfSize_(0).pointSize()
-        main = NSColor.systemRedColor() if outage else None
-        side = main
+        main = None
+        side = None
         title = NSMutableAttributedString.alloc().init()
 
         def part(string, weight, color):
@@ -1405,6 +1493,11 @@ class Controller(NSObject):
         chosen = self.config.get("alerts") or {}
         for key, item in self.alert_items.items():
             item.setState_(1 if chosen.get(key, True) else 0)
+        limit = self.config.get("high_load_watts") or 0
+        self.alert_items["high_load"].setTitle_(f"High load on battery, over {limit} W")
+        self.items["limit"].setTitle_(f"Load limit: {limit} W")
+        for item in self.limit_items:
+            item.setState_(1 if item.tag() == limit else 0)
         capacity = capacity_of(self.config)
         self.items["capacity"].setTitle_(f"Battery capacity: {capacity} Wh…" if capacity else "Battery capacity: not set…")
 
@@ -1477,6 +1570,8 @@ class Controller(NSObject):
             lines.append(f"  ring: {model['soc']}%" + (" dim" if model["dim"] else ""))
         for caption, value, suffix, _ in model["hero"]:
             lines.append(f"  {caption}: {value} {suffix}".rstrip())
+        if model["backup"]:
+            lines.append(f"  backup: {model['backup']}" + (" (over limit)" if model["strained"] else ""))
         if model["flow"]:
             source, battery, load = (model["flow"][key] for key in ("source", "battery", "load"))
             lines.append(
@@ -1573,7 +1668,10 @@ def picture(controller, path, dark):
                 ((x, 6), (18, 18)), ((0, 0), (0, 0)), 2, 1.0, True, None
             )
             x += 18
-        button.attributedTitle().drawAtPoint_((x, 6))
+        title = NSMutableAttributedString.alloc().initWithAttributedString_(button.attributedTitle())
+        if title.length() and title.attribute_atIndex_effectiveRange_(NSForegroundColorAttributeName, 0, None)[0] is None:
+            title.addAttribute_value_range_(NSForegroundColorAttributeName, NSColor.labelColor(), (0, title.length()))
+        title.drawAtPoint_((x, 6))
         shift = NSAffineTransform.transform()
         shift.translateXBy_yBy_(0, bar)
         shift.concat()
@@ -1643,6 +1741,7 @@ def selftest(controller):
         "outage": out,
         "offline": dict(out, status="offline", message="Out of range.", read_at=now - 400),
         "ac off": dict(base, data=dict(base["data"], ctrl_ac=False, ac_output_power=0, ac_input_voltage="189.5")),
+        "heavy": dict(base, data=dict(base["data"], total_battery_percent=100, ac_output_power=820, ac_input_power=826)),
         "bluetooth": dict(base, status="bluetooth", message="Turn Bluetooth back on so Bluetti Monitor can watch the station."),
         "picker": dict(base, nearby=[("AC1802401000000000", "demo", -60), ("EB3A2301000000111", "other", -72)]),
     }
@@ -1750,6 +1849,31 @@ def selftest(controller):
     asyncio.run(paired.handle(("forget",)))
     assert paired.config["station"] is None and paired.config["auto_connect"] is False
     assert paired.snapshot()["data"] is None and json.loads(CONFIG.read_text())["station"] is None
+    EVENTS = Path(tempfile.mkdtemp()) / "events.csv"
+    SAMPLES = EVENTS.parent / "samples.csv"
+    told = []
+    loaded = Monitor(dict(settings), lambda: None, lambda title, body: told.append((title, body)))
+    hot, cool = dict(steady, ac_output_power=800), dict(steady, ac_output_power=200)
+    loaded.apply(hot)
+    assert told == [], told
+    loaded.apply(dict(hot, ac_input_voltage="0.0"))
+    assert [title for title, _ in told] == ["Power is out"] and "above your 500 W limit" in told[0][1], told
+    loaded.apply(dict(cool, ac_input_voltage="0.0"))
+    loaded.apply(dict(hot, ac_input_voltage="0.0"))
+    loaded.apply(dict(hot, ac_input_voltage="0.0"))
+    assert [title for title, _ in told] == ["Power is out", "High load on battery"], told
+    assert "800 W" in told[1][1] and "left at this load" in told[1][1], told[1]
+    loaded.apply(dict(steady, ac_output_power=450, ac_input_voltage="0.0"))
+    loaded.apply(dict(hot, ac_input_voltage="0.0"))
+    assert len(told) == 2, told
+    assert parse_number("750 W", "w", 50, 20000) == 750
+    box, field = controller.limit_box()
+    assert str(field.stringValue()) == "500"
+    controller.setLoadLimit_(controller.limit_items[2])
+    assert controller.config["high_load_watts"] == 800 and controller.items["limit"].title() == "Load limit: 800 W"
+    assert controller.alert_items["high_load"].title() == "High load on battery, over 800 W"
+    EVENTS = Path(tempfile.mkdtemp()) / "events.csv"
+    SAMPLES = EVENTS.parent / "samples.csv"
     quiet = Monitor(dict(settings, alerts={"ac_off": False}), lambda: None, lambda title, body: alerts.append(title))
     count = len(alerts)
     quiet.apply(steady)
@@ -1818,6 +1942,9 @@ def main():
         return
     controller = Controller.alloc().init()
     logging.getLogger("bluetti_bt_lib.bluetooth.encryption").setLevel(logging.WARNING)
+    if "--debug-reader" in sys.argv:
+        logging.getLogger("bluetti_bt_lib.bluetooth.device_reader").setLevel(logging.DEBUG)
+        logging.getLogger("bleak").setLevel(logging.DEBUG)
     prune_samples()
     logging.info("starting %s", APP_NAME)
     application.setDelegate_(controller)
