@@ -61,7 +61,8 @@ On first start the app connects to the nearest Bluetti it can see. The "Station"
 
 - **Scan for stations** lists every Bluetti in range. Open the menu again after a few seconds to see the result.
 - Click a station in the list to switch to it.
-- **Forget this station** disconnects and stops the automatic search until you pick one.
+- **Reconnect** restarts the app, which gives it a clean Bluetooth session. Use it if the station stays unreachable although it is on and nearby.
+- **Forget this station** disconnects and stops the automatic search until you pick one. It takes effect within a few seconds, even in the middle of a reading.
 
 ## Settings
 
@@ -119,7 +120,8 @@ Two more differences between models:
 - `tools/make_icon.py` draws the app icon into `assets/AppIcon.icns`. Run it with `.venv/bin/python tools/make_icon.py` after changing the design.
 - `tools/guide.py` draws the pictures for the installation guide from the app's real menus. Run it with `"Bluetti Monitor.app/Contents/MacOS/BluettiMonitor" --guide docs/guide` after changing the menus.
 - Readings are kept for 8 days in `samples.csv` and outages in `events.csv`, both next to `config.json`. The log is `~/Library/Logs/Bluetti Monitor.log`.
-- After a failed reading the app drops its connection, and after four failed readings in a row it restarts itself once. This covers a station that stays invisible after the Mac wakes from sleep.
+- After a failed reading the app drops its connection and tries again 15 seconds later. If the station stays silent it restarts itself: after two failed readings in the ten minutes after the Mac wakes, otherwise after four. It restarts again only after the next wake, the next successful reading or 30 minutes.
+- Every Bluetooth step has a time limit. A step that never returns, which can happen when the Mac sleeps in the middle of a reading, is abandoned and the app restarts. A watchdog on the main thread does the same if the reading thread stops responding for 150 seconds.
 
 ## Tests
 

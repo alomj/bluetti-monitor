@@ -57,7 +57,9 @@ You only need this if you own more than one Bluetti, or the app picked the wrong
 3. Open **Station** again. Every Bluetti in range is listed, with a checkmark on the one in use.
 4. Click another station to switch to it.
 
-**Forget this station** disconnects from the current one. The app then waits until you pick a station from this menu.
+**Reconnect** restarts the app with a clean Bluetooth session. Use it if the station stays unreachable although it is on and nearby.
+
+**Forget this station** disconnects from the current one within a few seconds. The app then waits until you pick a station from this menu.
 
 ## 5. Settings
 
@@ -128,7 +130,7 @@ macOS may ask for Bluetooth access again after a rebuild.
 | It keeps saying "Searching for the station…" | Close the Bluetti phone app, make sure the station is on and nearby, then use **Station → Scan for stations**. If the station never appears, its model is probably not supported. |
 | "Bluetooth is off" | Turn Bluetooth on in Control Centre. |
 | "Bluetooth access is blocked" | Open System Settings → Privacy & Security → Bluetooth and turn on Bluetti Monitor. |
-| "Station not reachable" after the Mac wakes up | Wait a few minutes. The app restarts itself once if the station stays invisible. Quitting and reopening it also helps. |
+| "Station not reachable" after the Mac wakes up | The app retries and restarts itself within about two minutes. To do it at once, choose **Station → Reconnect**. |
 | No alert appears | Send a test alert from **Settings… → Alerts**. Check that the alert's switch is on, and that a Focus mode is not hiding macOS notifications. |
 | The time left looks wrong | Set the real capacity under **Settings… → General → Battery capacity**. |
 

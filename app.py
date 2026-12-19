@@ -98,6 +98,14 @@ CAPACITY_WH = {
 EXPERIMENTAL = {"PR200V2": "PR100V2"}
 EXPERIMENTAL_NAME = re.compile("^(" + "|".join(EXPERIMENTAL) + r")(\d+)$")
 
+READ_LIMIT = 60
+SCAN_LIMIT = 20
+PAIR_LIMIT = 75
+SETTLE = 5
+STALL_LIMIT = 150
+RELAUNCH_REST = 1800
+WAKE_WINDOW = 600
+URGENT = ("select", "forget")
 INTERVALS = [(15, "15 seconds"), (30, "30 seconds"), (60, "1 minute"), (120, "2 minutes"), (300, "5 minutes")]
 
 ALERTS = [
@@ -419,25 +427,53 @@ def plan_registers(device, span):
     return [ReadableRegisters(start, end - start) for start, end in groups]
 
 
+class Stuck(Exception):
+    pass
+
+
+class Interrupted(Exception):
+    pass
+
+
+def argument(name):
+    if name in sys.argv[:-1]:
+        return sys.argv[sys.argv.index(name) + 1]
+    return None
+
+
+def bluetooth_undecided():
+    try:
+        from CoreBluetooth import CBCentralManager
+
+        return CBCentralManager.authorization() == 0
+    except Exception:
+        return False
+
+
 class Monitor:
     def __init__(self, config, on_change, notify, restart=None):
         self.config = config
         self.on_change = on_change
         self.notify = notify
         self.restart = restart
-        self.may_restart = "--recovered" not in sys.argv
+        self.relaunch_after = time.monotonic() + RELAUNCH_REST if "--recovered" in sys.argv else 0.0
+        self.woke_at = None
+        self.busy = None
+        self.retry_in = None
+        self.undecided = bluetooth_undecided
         self.bluetooth_strikes = 0
         self.bluetooth_alerted = False
-        self.lost_since = None
-        self.lost_alerted = False
+        self.lost_since = number(argument("--lost-since"))
+        self.lost_alerted = "--lost-alerted" in sys.argv
         self.low_alerted = set()
         self.load_alerted = False
-        self.resume_due = False
+        self.resume_due = self.lost_alerted
         self.paused = False
         self.reader = None
         self.readings = 0
         self.loop = None
         self.signal = None
+        self.urgent = None
         self.samples = deque(load_samples(time.time() - 90000))
         self.wanted = set()
         self.plans = []
@@ -464,12 +500,90 @@ class Monitor:
     def start(self):
         threading.Thread(target=self.thread, daemon=True, name="bluetti").start()
 
+    def pressing(self):
+        return any(command[0] in URGENT for command in list(self.commands))
+
+    def nudge(self):
+        if self.pressing():
+            self.urgent.set()
+        self.signal.set()
+
     def poke(self):
         try:
             if self.loop is not None:
-                self.loop.call_soon_threadsafe(self.signal.set)
+                self.loop.call_soon_threadsafe(self.nudge)
         except RuntimeError:
             pass
+
+    def woke(self):
+        self.woke_at = time.monotonic()
+        self.relaunch_after = 0.0
+
+    def give_up_after(self):
+        fresh = self.woke_at is not None and time.monotonic() - self.woke_at < WAKE_WINDOW
+        return 2 if fresh else 4
+
+    def relaunch(self, reason):
+        if self.restart is None or time.monotonic() < self.relaunch_after:
+            return False
+        logging.warning("%s, restarting the app for a clean Bluetooth session", reason)
+        self.relaunch_after = float("inf")
+        handoff = []
+        if self.lost_since is not None:
+            handoff += ["--lost-since", f"{self.lost_since:.0f}"]
+        if self.lost_alerted:
+            handoff.append("--lost-alerted")
+        self.restart(handoff)
+        return True
+
+    def stalled(self):
+        busy = self.busy
+        if busy is None:
+            return None
+        spent = time.monotonic() - busy[1]
+        return (busy[0], spent) if spent > STALL_LIMIT else None
+
+    def unstick(self, what, spent):
+        if spent > STALL_LIMIT * 6:
+            self.relaunch_after = 0.0
+        return self.relaunch(f"{what} has been running for {spent:.0f} s")
+
+    def stuck(self, what):
+        self.reader = None
+        logging.warning("%s did not finish in time", what)
+        if self.undecided():
+            self.update(status="searching", message="Waiting for permission to use Bluetooth…")
+            return
+        paired = bool(self.config.get("station"))
+        if paired:
+            self.contact_lost(time.time())
+        if self.relaunch(f"{what} got stuck"):
+            return
+        if paired:
+            failures = self.snapshot()["failures"] + 1
+            self.update(status="offline", message="Bluetooth did not respond. Try Station → Reconnect.", failures=failures)
+        else:
+            self.update(status="searching", message="Bluetooth did not respond. Try Station → Reconnect.")
+
+    async def within(self, work, limit, what):
+        self.urgent.clear()
+        if self.pressing():
+            work.close()
+            raise Interrupted(what)
+        task = asyncio.ensure_future(work)
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        waiter = asyncio.ensure_future(self.urgent.wait())
+        self.busy = (what, time.monotonic())
+        done, _ = await asyncio.wait({task, waiter}, timeout=limit, return_when=asyncio.FIRST_COMPLETED)
+        waiter.cancel()
+        if task in done:
+            return task.result()
+        task.cancel()
+        await asyncio.wait({task}, timeout=SETTLE)
+        self.busy = (what, time.monotonic())
+        if waiter in done:
+            raise Interrupted(what)
+        raise Stuck(what)
 
     def update(self, **changes):
         with self.lock:
@@ -492,15 +606,18 @@ class Monitor:
         self.signal.clear()
 
     def ask(self, *command):
-        self.commands.append(command)
+        if command not in list(self.commands):
+            self.commands.append(command)
         self.poke()
 
     async def run(self):
         self.loop = asyncio.get_running_loop()
         self.signal = asyncio.Event()
+        self.urgent = asyncio.Event()
         while True:
             found = False
             cycle = time.time()
+            self.busy = ("cycle", time.monotonic())
             try:
                 while self.commands:
                     await self.handle(self.commands.popleft())
@@ -512,15 +629,22 @@ class Monitor:
                     found = await self.discover()
                 else:
                     self.update(status="unpaired", message="Pick one under Station in the menu.")
+            except Interrupted as stop:
+                logging.info("%s set aside for a menu command", stop)
+                found = True
+            except Stuck as stop:
+                self.stuck(str(stop))
             except BleakError as error:
                 logging.warning("bluetooth: %s", error)
                 self.bluetooth_down(error)
             except Exception as error:
                 logging.exception("cycle failed")
                 self.update(status="error", message=str(error))
+            self.busy = None
             if not found and not self.commands:
                 self.signal.clear()
-                wanted = 3600 if self.paused else self.config["poll_seconds"]
+                wanted = 3600 if self.paused else self.retry_in or self.config["poll_seconds"]
+                self.retry_in = None
                 began = time.time()
                 await self.pause_for(wanted)
                 waited = time.time() - began
@@ -544,7 +668,7 @@ class Monitor:
     async def scan(self):
         self.update(scanning=True)
         try:
-            found = await BleakScanner.discover(timeout=8, return_adv=True)
+            found = await self.within(BleakScanner.discover(timeout=8, return_adv=True), SCAN_LIMIT, "scan")
         finally:
             self.update(scanning=False)
         candidates = []
@@ -563,7 +687,7 @@ class Monitor:
         if kind in EXPERIMENTAL:
             encrypted = await self.probe(address, layout)
         else:
-            recognized = await recognize_device(address, asyncio.Future)
+            recognized = await self.within(recognize_device(address, asyncio.Future), PAIR_LIMIT, "pairing")
             encrypted = None if recognized is None else bool(recognized.encrypted)
         if encrypted is None:
             self.update(message=f"{name} did not answer. Close the Bluetti phone app if it is connected.")
@@ -592,7 +716,7 @@ class Monitor:
                 DeviceReaderConfig(timeout=15 if encrypted else 8, use_encryption=encrypted),
                 asyncio.Lock(),
             )
-            data = await reader.read(device.get_device_type_registers())
+            data = await self.within(reader.read(device.get_device_type_registers()), PAIR_LIMIT / 2, "pairing")
             if data:
                 logging.info("experimental station answered (encrypted=%s): %s", encrypted, data)
                 return encrypted
@@ -607,6 +731,13 @@ class Monitor:
             return False
         rssi, name, address = candidates[0]
         return await self.adopt(name, address)
+
+    async def read(self, plan):
+        try:
+            return await self.within(self.reader.read(plan), READ_LIMIT, "read")
+        except (Stuck, Interrupted):
+            self.reader = None
+            raise
 
     async def poll(self):
         station = self.config["station"]
@@ -626,17 +757,17 @@ class Monitor:
             self.plans = [plan_registers(device, 30 if station["encrypted"] else 7), plan_registers(device, 1)]
             self.plan = 0
             logging.info("read plan: %s", self.plans[0])
-        data = await self.reader.read(self.plans[self.plan])
+        data = await self.read(self.plans[self.plan])
         if data and self.plan == 0 and not self.wanted <= set(data):
             logging.warning("grouped read missed %s, reading fields one by one", sorted(self.wanted - set(data)))
             self.plan = 1
-            data = await self.reader.read(self.plans[1]) or data
+            data = await self.read(self.plans[1]) or data
         if data:
             self.apply(data)
             return
         failures = self.snapshot()["failures"] + 1
         logging.warning("read failed (%d in a row)", failures)
-        found = await BleakScanner.discover(timeout=6, return_adv=True)
+        found = await self.within(BleakScanner.discover(timeout=6, return_adv=True), SCAN_LIMIT, "scan")
         named = {}
         for address, (device, advertisement) in found.items():
             name = device.name or advertisement.local_name
@@ -658,15 +789,14 @@ class Monitor:
         else:
             message = "Not broadcasting: switched off, out of range, or the Bluetti phone app is connected."
         await self.release()
-        if failures >= 4 and found and self.may_restart and self.restart is not None:
-            logging.warning("station still invisible after %d tries, restarting the app once", failures)
-            self.may_restart = False
-            self.restart()
+        self.contact_lost(time.time())
+        if failures >= self.give_up_after() and self.relaunch(f"no answer {failures} times in a row"):
+            return
+        self.retry_in = 15 if failures == 1 else None
         if failures >= 3:
             self.update(status="offline", message=message, failures=failures)
         else:
             self.update(failures=failures)
-        self.contact_lost(time.time())
 
     def alert(self, kind, title, body):
         if (self.config.get("alerts") or {}).get(kind, True):
@@ -757,7 +887,7 @@ class Monitor:
 
     def apply(self, data):
         now = time.time()
-        self.may_restart = True
+        self.relaunch_after = 0.0
         clean = {key: getattr(value, "name", value) for key, value in data.items()}
         for target, source in ALIASES:
             if target not in clean and source in clean:
@@ -766,7 +896,7 @@ class Monitor:
         merged = {**(previous["data"] or {}), **clean}
         self.readings += 1
         if self.readings == 1 and "--test-relaunch" in sys.argv and self.restart is not None:
-            self.restart()
+            self.restart([])
         if self.readings == 1 and "--test-scan" in sys.argv:
             self.commands.append(("scan",))
         if self.readings <= 12 or self.readings % 60 == 0:
@@ -1066,20 +1196,20 @@ class Controller(NSObject):
     def woke_(self, notification):
         logging.info("system woke")
         if self.monitor is not None:
+            self.monitor.woke()
             threading.Timer(5, self.monitor.poke).start()
 
     @objc.python_method
-    def restart(self):
-        AppHelper.callAfter(self.relaunch)
+    def restart(self, handoff=()):
+        AppHelper.callAfter(self.relaunch, ["--recovered", *handoff])
 
     @objc.python_method
-    def relaunch(self):
-        logging.info("relaunching")
-        bundle = str(NSBundle.mainBundle().bundlePath())
-        subprocess.Popen(
-            ["/bin/sh", "-c", 'sleep 1; exec /usr/bin/open -g "$0" --args --recovered', bundle],
-            start_new_session=True,
-        )
+    def relaunch(self, arguments=()):
+        logging.info("relaunching %s", " ".join(arguments))
+        launch = ["/usr/bin/open", "-g", str(NSBundle.mainBundle().bundlePath())]
+        if arguments:
+            launch += ["--args", *arguments]
+        subprocess.Popen(["/bin/sh", "-c", 'sleep 1; exec "$@"', "sh", *launch], start_new_session=True)
         NSApplication.sharedApplication().terminate_(None)
 
     def menuWillOpen_(self, menu):
@@ -1100,6 +1230,9 @@ class Controller(NSObject):
 
     def tick_(self, timer):
         self.render()
+        stall = self.monitor.stalled() if self.monitor is not None else None
+        if stall is not None:
+            self.monitor.unstick(*stall)
 
     def togglePause_(self, sender):
         self.monitor.paused = not self.monitor.paused
@@ -1135,6 +1268,10 @@ class Controller(NSObject):
 
     def forgetStation_(self, sender):
         self.monitor.ask("forget")
+
+    def reconnectStation_(self, sender):
+        logging.info("reconnect asked from the menu")
+        self.relaunch()
 
     def testNotification_(self, sender):
         threading.Thread(
@@ -1412,6 +1549,7 @@ class Controller(NSObject):
             entry("None found yet", enabled=False)
         self.stations.addItem_(NSMenuItem.separatorItem())
         entry("Scan for stations", "scanStations:", enabled=not scanning)
+        entry("Reconnect", "reconnectStation:")
         entry("Forget this station", "forgetStation:", enabled=bool(current))
 
     @objc.python_method
@@ -1645,7 +1783,7 @@ def selftest(controller):
     assert len(paired) == 2 and paired[1][1] is None
     assert fmt_duration(4300) == "1 h 11 min"
 
-    global EVENTS, SAMPLES, CONFIG
+    global EVENTS, SAMPLES, CONFIG, READ_LIMIT, SETTLE
     import tempfile
 
     real_events, real_samples, real_config = EVENTS, SAMPLES, CONFIG
@@ -1731,6 +1869,83 @@ def selftest(controller):
     asyncio.run(paired.handle(("forget",)))
     assert paired.config["station"] is None and paired.config["auto_connect"] is False
     assert paired.snapshot()["data"] is None and json.loads(CONFIG.read_text())["station"] is None
+
+    class Hung:
+        client = None
+
+        def __init__(self, stubborn):
+            self.stubborn = stubborn
+            self.cancelled = False
+
+        async def read(self, plan):
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                self.cancelled = True
+                if not self.stubborn:
+                    raise
+            await asyncio.sleep(3600)
+
+    async def drive(monitor, seconds, then=None, probe=None):
+        task = asyncio.ensure_future(monitor.run())
+        await asyncio.sleep(seconds)
+        if then is not None:
+            then()
+            await asyncio.sleep(seconds)
+        seen = probe() if probe is not None else None
+        task.cancel()
+        await asyncio.wait({task})
+        return seen
+
+    def hung_monitor(stubborn=True):
+        monitor = Monitor(dict(DEFAULTS, station=dict(demo)), lambda: None, lambda title, body: None, restarts.append)
+        monitor.undecided = lambda: False
+        monitor.reader, monitor.plans, monitor.wanted = Hung(stubborn), [[]], set()
+        return monitor
+
+    restarts = []
+    limits = READ_LIMIT, SETTLE
+    READ_LIMIT, SETTLE = 0.2, 0.1
+    jammed = hung_monitor()
+    reader = jammed.reader
+    asyncio.run(drive(jammed, 0.6))
+    assert reader.cancelled and jammed.reader is None, "a hung read must be abandoned"
+    assert len(restarts) == 1 and restarts[0][0] == "--lost-since", restarts
+    assert jammed.relaunch("again") is False and len(restarts) == 1
+    READ_LIMIT = 30
+    held = hung_monitor()
+    asyncio.run(drive(held, 0.3, lambda: held.ask("forget")))
+    assert held.config["station"] is None and held.snapshot()["status"] == "unpaired", held.snapshot()["status"]
+    assert len(restarts) == 1, "forgetting a station must not restart the app"
+    patient = hung_monitor(stubborn=False)
+    reader = patient.reader
+    untouched = asyncio.run(drive(patient, 0.3, lambda: patient.ask("scan"), lambda: not reader.cancelled))
+    assert untouched and patient.reader is reader, "a scan request must wait for the read"
+    READ_LIMIT, SETTLE = limits
+    patient.commands.clear()
+    patient.ask("scan")
+    patient.ask("scan")
+    assert len(patient.commands) == 1
+    weary = hung_monitor()
+    weary.relaunch_after = time.monotonic() + 1000
+    assert weary.give_up_after() == 4 and weary.relaunch("still silent") is False
+    weary.busy = ("read", time.monotonic() - STALL_LIMIT - 1)
+    assert weary.stalled()[0] == "read" and weary.unstick(*weary.stalled()) is False
+    weary.busy = ("read", time.monotonic() - STALL_LIMIT * 7)
+    assert weary.unstick(*weary.stalled()) is True and len(restarts) == 2
+    weary.relaunch_after = time.monotonic() + 1000
+    weary.woke()
+    assert weary.give_up_after() == 2 and weary.relaunch("silent after wake") is True and len(restarts) == 3
+    weary.apply(steady)
+    assert weary.relaunch_after == 0.0
+    waiting = hung_monitor()
+    waiting.undecided = lambda: True
+    waiting.stuck("scan")
+    assert len(restarts) == 3 and waiting.snapshot()["status"] == "searching"
+    sys.argv += ["--recovered", "--lost-since", "1000", "--lost-alerted"]
+    heir = Monitor(dict(settings), lambda: None, lambda title, body: None)
+    del sys.argv[-4:]
+    assert heir.lost_since == 1000.0 and heir.lost_alerted and heir.resume_due and heir.relaunch_after > time.monotonic()
     EVENTS = Path(tempfile.mkdtemp()) / "events.csv"
     SAMPLES = EVENTS.parent / "samples.csv"
     told = []
@@ -1851,6 +2066,7 @@ def main():
         logging.getLogger("bleak").setLevel(logging.DEBUG)
     prune_samples()
     logging.info("starting %s", APP_NAME)
+    logging.info("bluetooth permission undecided=%s", bluetooth_undecided())
     application.setDelegate_(controller)
     AppHelper.runEventLoop()
 
