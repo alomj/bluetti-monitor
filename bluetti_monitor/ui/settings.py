@@ -22,8 +22,11 @@ from AppKit import (
 )
 from Foundation import NSObject
 
-import dashboard
-from dashboard import fill, ink, rounded, stamp, symbol, tone
+from ..core import paths
+from ..core.config import ALERTS, INTERVALS, save_config
+from ..core.station import CAPACITY_WH, station_label
+from ..core.text import parse_capacity, parse_number
+from .drawing import adapt, fill, ink, rounded, stamp, symbol, tone
 
 WIDTH = 520
 PAD = 20
@@ -70,7 +73,7 @@ class Pane(NSView):
 
     @objc.python_method
     def paint(self):
-        dashboard.DARK = dashboard.detect_dark()
+        adapt()
         for x, y, width, height in self.groups:
             fill(rounded(x, y, width, height, 12), ink(0.055))
         for x, y, width in self.rules:
@@ -248,9 +251,8 @@ class NumberBox:
 
 
 class SettingsPanel:
-    def __init__(self, controller, app):
+    def __init__(self, controller):
         self.controller = controller
-        self.app = app
         self.window = None
         self.target = Target.alloc().init()
         self.panes = []
@@ -275,7 +277,7 @@ class SettingsPanel:
 
     def capacity_values(self):
         chosen = self.config.get("capacity_wh")
-        rated = self.app.CAPACITY_WH.get((self.config.get("station") or {}).get("type"))
+        rated = CAPACITY_WH.get((self.config.get("station") or {}).get("type"))
         shown = str(chosen) if chosen else (str(rated) if rated else "Not set")
         return shown, str(chosen) if chosen else "", str(rated) if rated else ""
 
@@ -289,14 +291,13 @@ class SettingsPanel:
         return self.bind(made, lambda sender: handler())
 
     def build(self):
-        app = self.app
         general = Form()
         general.header("Monitoring")
         general.begin()
         self.interval = NSPopUpButton.alloc().initWithFrame_pullsDown_(((0, 0), (150, 26)), False)
-        self.interval.addItemsWithTitles_([title for _, title in app.INTERVALS])
+        self.interval.addItemsWithTitles_([title for _, title in INTERVALS])
         self.interval.sizeToFit()
-        self.bind(self.interval, lambda sender: self.set_interval(app.INTERVALS[int(sender.indexOfSelectedItem())][0]))
+        self.bind(self.interval, lambda sender: self.set_interval(INTERVALS[int(sender.indexOfSelectedItem())][0]))
         general.row("Check every", "How often the station is read.", [self.interval], ROWS["interval"])
         self.detail = self.toggle(self.set_detail)
         general.row("Show load in menu bar", "The watts next to the charge, or the time left in an outage.", [self.detail], ROWS["detail"])
@@ -326,7 +327,7 @@ class SettingsPanel:
         alerts.end()
         alerts.header("Alert me about")
         alerts.begin()
-        for key, _ in app.ALERTS:
+        for key, _ in ALERTS:
             title, note, symbols, tint = NOTES[key]
             self.switches[key] = self.toggle(lambda state, key=key: self.set_alert(key, state))
             alerts.row(title, note, [self.switches[key]], (symbols, tint))
@@ -399,12 +400,12 @@ class SettingsPanel:
         self.window.setFrame_display_animate_((origin, (new.size.width, new.size.height)), True, self.window.isVisible())
 
     def sync(self):
-        app, config = self.app, self.config
-        seconds = [value for value, _ in app.INTERVALS]
+        config = self.config
+        seconds = [value for value, _ in INTERVALS]
         if config["poll_seconds"] in seconds:
             self.interval.selectItemAtIndex_(seconds.index(config["poll_seconds"]))
         self.detail.setState_(1 if config.get("bar_detail", True) else 0)
-        self.login.setState_(1 if app.AGENT.exists() else 0)
+        self.login.setState_(1 if paths.AGENT.exists() else 0)
         self.capacity.show()
         self.limit.show()
         chosen = config.get("alerts") or {}
@@ -420,7 +421,7 @@ class SettingsPanel:
             self.delivery.setStringValue_("As macOS notifications.")
         else:
             self.delivery.setStringValue_("As the app's own banner, because macOS notifications are off.")
-        self.station.setStringValue_(self.app.station_label(self.config.get("station")) or "No station yet")
+        self.station.setStringValue_(station_label(self.config.get("station")) or "No station yet")
         model = self.controller.current or {}
         line = model.get("headline") or "Starting…"
         if model.get("soc") is not None:
@@ -435,7 +436,7 @@ class SettingsPanel:
         self.window.makeKeyAndOrderFront_(None)
 
     def store(self):
-        self.app.save_config(self.config)
+        save_config(self.config)
         self.controller.render()
 
     def set_interval(self, seconds):
@@ -460,7 +461,7 @@ class SettingsPanel:
 
     def set_limit(self, text):
         try:
-            value = self.app.parse_number(text, "w", 50, 20000)
+            value = parse_number(text, "w", 50, 20000)
         except ValueError:
             value = None
         if value is None:
@@ -471,7 +472,7 @@ class SettingsPanel:
 
     def set_capacity(self, text):
         try:
-            value = self.app.parse_capacity(text)
+            value = parse_capacity(text)
         except ValueError:
             return False
         self.config["capacity_wh"] = value

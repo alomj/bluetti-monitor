@@ -113,10 +113,32 @@ Two more differences between models:
 
 ## How it works
 
-- `launcher.c` is a tiny executable that runs `app.py` inside the app bundle, so that macOS treats Bluetooth access as belonging to this app.
-- `app.py` holds the menu bar item, the alerts and the Bluetooth polling.
-- `dashboard.py` draws the card and the menu bar ring.
-- `settings.py` builds the Settings window.
+- `launcher.c` is a tiny executable that runs `app.py` inside the app bundle, so that macOS treats Bluetooth access as belonging to this app. `app.py` only starts the `bluetti_monitor` package.
+- The package has two layers. `core` knows nothing about the screen, and `ui` is the only part that uses AppKit. The self-test fails if a `core` file imports AppKit or anything from `ui`.
+
+```
+bluetti_monitor/
+├── main.py           start-up, single instance, command line flags
+├── selftest.py       the checks behind --selftest
+├── core/
+│   ├── paths.py      where settings, history and the log live
+│   ├── config.py     defaults, loading and saving settings
+│   ├── text.py       durations, times and typed numbers
+│   ├── history.py    outage log, readings and the 24-hour timeline
+│   ├── station.py    models, rated capacities, experimental models
+│   ├── readings.py   what a reading means: grid state, load, time left
+│   └── monitor.py    the Bluetooth thread: reading, alerts, recovery
+└── ui/
+    ├── controller.py menu bar item, menus and their actions
+    ├── card.py       turns a reading into what the card says
+    ├── dashboard.py  draws the card and the menu bar ring
+    ├── drawing.py    colours and drawing helpers shared by all views
+    ├── settings.py   the Settings window
+    ├── toast.py      the app's own banner
+    ├── notifier.py   macOS notification or banner
+    └── pictures.py   off-screen pictures for the self-test
+```
+
 - `tools/make_icon.py` draws the app icon into `assets/AppIcon.icns`. Run it with `.venv/bin/python tools/make_icon.py` after changing the design.
 - `tools/guide.py` draws the pictures for the installation guide from the app's real menus. Run it with `"Bluetti Monitor.app/Contents/MacOS/BluettiMonitor" --guide docs/guide` after changing the menus.
 - Readings are kept for 8 days in `samples.csv` and outages in `events.csv`, both next to `config.json`. The log is `~/Library/Logs/Bluetti Monitor.log`.

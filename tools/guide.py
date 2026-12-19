@@ -13,8 +13,12 @@ from AppKit import (
 )
 from Foundation import NSAffineTransform
 
-import dashboard
-from dashboard import BOLD, MEDIUM, REGULAR, TOAST_WIDTH, WIDTH, bar_icon, compose, fill, ink, rounded, stamp, symbol, text
+from bluetti_monitor.core.config import DEFAULTS
+from bluetti_monitor.ui import drawing
+from bluetti_monitor.ui.dashboard import WIDTH, bar_icon, compose
+from bluetti_monitor.ui.drawing import BOLD, MEDIUM, REGULAR, fill, ink, rounded, stamp, symbol, text
+from bluetti_monitor.ui.settings import SettingsPanel
+from bluetti_monitor.ui.toast import TOAST_STYLES, TOAST_WIDTH, paint_toast, toast_height
 
 ROW = 24
 EDGE = 6
@@ -119,7 +123,7 @@ def draw_panel(rows, x, y, model, chosen=None):
     shadow.setShadowBlurRadius_(30)
     shadow.setShadowOffset_((0, -12))
     shadow.set()
-    fill(shape, rgb(40, 41, 45) if dashboard.DARK else rgb(244, 244, 246))
+    fill(shape, rgb(40, 41, 45) if drawing.DARK else rgb(244, 244, 246))
     NSGraphicsContext.restoreGraphicsState()
     shape.setLineWidth_(1)
     ink(0.14).setStroke()
@@ -191,7 +195,7 @@ def picture(path, size, draw):
     look = NSAppearance.appearanceNamed_("NSAppearanceNameDarkAqua")
 
     def paint():
-        dashboard.DARK = True
+        drawing.DARK = True
         draw()
 
     def handler(rect):
@@ -256,9 +260,9 @@ def scene(controller, snapshot, trail, path):
     picture(path, (width, height), draw)
 
 
-def banner(app, path):
+def banner(path):
     title, body = "Power is out", "The Bluetti is running on battery. Battery 87%. About 9 h 29 min left at this load."
-    tall = app.toast_height(title, body)
+    tall = toast_height(title, body)
     width, height = TOAST_WIDTH + 190, BAR + tall + 44
 
     def draw():
@@ -276,8 +280,8 @@ def banner(app, path):
         shift = NSAffineTransform.transform()
         shift.translateXBy_yBy_(x, y)
         shift.concat()
-        mood, symbols = app.TOAST_STYLES[title]
-        dashboard.paint_toast(title, body, mood, symbols)
+        mood, symbols = TOAST_STYLES[title]
+        paint_toast(title, body, mood, symbols)
 
     picture(path, (width, height), draw)
 
@@ -310,24 +314,22 @@ def window(panel, index, path):
     picture(path, (width, height), draw)
 
 
-def build(controller, app, folder):
+def build(controller, folder):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     now = time.time()
     demo = {"address": "demo", "name": "AC1802401000000000", "type": "AC180", "encrypted": True}
-    controller.config = dict(app.DEFAULTS, station=demo)
+    controller.config = dict(DEFAULTS, station=demo)
     ready = demo_snapshot(now)
     scene(controller, ready, [], folder / "connected.png")
-    import settings
-
-    panel = settings.SettingsPanel(controller, app)
+    panel = SettingsPanel(controller)
     window(panel, 0, folder / "settings-general.png")
     window(panel, 1, folder / "settings-alerts.png")
     nearby = dict(ready, nearby=[("AC1802401000000000", "demo", -60), ("EB3A2301000000111", "other", -72)])
     scene(controller, nearby, ["Station"], folder / "station.png")
-    controller.config = dict(app.DEFAULTS, station=None)
+    controller.config = dict(DEFAULTS, station=None)
     controller.stations_stamp = None
     first = dict(ready, status="searching", data=None, grid=None, read_at=None, samples=[])
     scene(controller, first, [], folder / "searching.png")
-    banner(app, folder / "banner.png")
+    banner(folder / "banner.png")
     print("guide pictures written to", folder)
