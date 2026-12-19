@@ -29,6 +29,7 @@ from PyObjCTools import AppHelper
 from ..core import paths
 from ..core.config import load_config
 from ..core.history import pair_outages, read_events
+from ..core.launch import Launch
 from ..core.monitor import Monitor
 from ..core.readings import seconds_left
 from ..core.station import capacity_of, station_label
@@ -109,7 +110,7 @@ class Controller(NSObject):
 
     def applicationDidFinishLaunching_(self, notification):
         self.notifier = Notifier(self.changed)
-        self.monitor = Monitor(self.config, self.changed, self.notifier.send, self.restart)
+        self.monitor = Monitor(self.config, self.changed, self.notifier.send, self.restart, Launch.parse(sys.argv))
         self.render()
         self.monitor.start()
         NSWorkspace.sharedWorkspace().notificationCenter().addObserver_selector_name_object_(
@@ -128,12 +129,12 @@ class Controller(NSObject):
     def woke_(self, notification):
         logging.info("system woke")
         if self.monitor is not None:
-            self.monitor.woke()
+            self.monitor.recovery.woke()
             threading.Timer(5, self.monitor.poke).start()
 
     @objc.python_method
-    def restart(self, handoff=()):
-        AppHelper.callAfter(self.relaunch, ["--recovered", *handoff])
+    def restart(self, arguments):
+        AppHelper.callAfter(self.relaunch, arguments)
 
     @objc.python_method
     def relaunch(self, arguments=()):
@@ -152,7 +153,7 @@ class Controller(NSObject):
         if not self.config.get("station"):
             self.monitor.ask("scan")
             return
-        read_at = self.monitor.snapshot()["read_at"]
+        read_at = self.monitor.snapshot().read_at
         if read_at is None or time.time() - read_at > 15:
             self.monitor.poke()
 
@@ -162,9 +163,9 @@ class Controller(NSObject):
 
     def tick_(self, timer):
         self.render()
-        stall = self.monitor.stalled() if self.monitor is not None else None
+        stall = self.monitor.recovery.stalled() if self.monitor is not None else None
         if stall is not None:
-            self.monitor.unstick(*stall)
+            self.monitor.recovery.unstick(*stall)
 
     def togglePause_(self, sender):
         self.monitor.paused = not self.monitor.paused
@@ -234,12 +235,12 @@ class Controller(NSObject):
 
     @objc.python_method
     def draw(self, snapshot):
-        data = snapshot["data"] or {}
-        status = snapshot["status"]
+        data = snapshot.data or {}
+        status = snapshot.status
         soc = data.get("total_battery_percent")
-        outage = status == "ok" and snapshot["grid"] is False
+        outage = status == "ok" and snapshot.grid is False
 
-        grid = snapshot["grid"]
+        grid = snapshot.grid
         level = number(soc)
         button = self.item.button()
         alarm = None
@@ -295,8 +296,8 @@ class Controller(NSObject):
     @objc.python_method
     def draw_stations(self, snapshot):
         current = self.config.get("station")
-        nearby = [tuple(entry[:2]) for entry in snapshot.get("nearby") or []]
-        scanning = bool(snapshot.get("scanning"))
+        nearby = [tuple(entry[:2]) for entry in snapshot.nearby]
+        scanning = snapshot.scanning
         stamp = (current["address"] if current else None, tuple(nearby), scanning)
         if stamp == self.stations_stamp:
             return

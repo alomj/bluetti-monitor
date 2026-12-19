@@ -18,9 +18,9 @@ HEADERS = {
 
 
 def build_card(snapshot, config):
-    data = snapshot["data"] or {}
-    status = snapshot["status"]
-    grid = snapshot["grid"]
+    data = snapshot.data or {}
+    status = snapshot.status
+    grid = snapshot.grid
     soc = number(data.get("total_battery_percent"))
     now = time.time()
 
@@ -37,12 +37,12 @@ def build_card(snapshot, config):
         mood, headline = "bad", "Power is out"
 
     since = ""
-    if grid is not None and snapshot["grid_since"]:
-        moment = fmt_moment(snapshot["grid_since"], snapshot["grid_since_exact"])
+    if grid is not None and snapshot.grid_since:
+        moment = fmt_moment(snapshot.grid_since, snapshot.grid_since_exact)
         if grid:
             since = f"since {moment}"
         else:
-            since = f"{fmt_duration(now - snapshot['grid_since'])} · since {moment}"
+            since = f"{fmt_duration(now - snapshot.grid_since)} · since {moment}"
 
     hero = []
     voltage = number(data.get("ac_input_voltage"))
@@ -135,7 +135,7 @@ def build_card(snapshot, config):
     timeline = None
     if data:
         poll = config["poll_seconds"]
-        timeline = build_timeline(snapshot.get("samples") or [], now, poll * 2 + 30, bridge=max(900, poll * 4))
+        timeline = build_timeline(snapshot.samples, now, poll * 2 + 30, bridge=max(900, poll * 4))
 
     settings = []
     if data.get("ctrl_charging_mode") is not None:
@@ -145,20 +145,20 @@ def build_card(snapshot, config):
             settings.append((label, "On" if data[key] else "Off", bool(data[key])))
 
     updated, late = "", False
-    if snapshot["read_at"]:
-        age = now - snapshot["read_at"]
+    if snapshot.read_at:
+        age = now - snapshot.read_at
         late = age > config["poll_seconds"] * 2 + 30
         if late:
             updated = f"Updated {fmt_duration(age)} ago"
         else:
-            updated = "Updated " + datetime.fromtimestamp(snapshot["read_at"]).strftime("%H:%M:%S")
+            updated = "Updated " + datetime.fromtimestamp(snapshot.read_at).strftime("%H:%M:%S")
     identity = station_label(config.get("station"))
 
     return {
         "tone": mood,
         "headline": headline,
         "since": since,
-        "message": snapshot["message"] or "",
+        "message": snapshot.message or "",
         "dim": status != "ok" and bool(data),
         "soc": None if soc is None else int(soc),
         "plugged": bool(grid),

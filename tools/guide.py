@@ -1,4 +1,5 @@
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from AppKit import (
@@ -14,6 +15,7 @@ from AppKit import (
 from Foundation import NSAffineTransform
 
 from bluetti_monitor.core.config import DEFAULTS
+from bluetti_monitor.core.state import Snapshot
 from bluetti_monitor.ui import drawing
 from bluetti_monitor.ui.dashboard import WIDTH, bar_icon, compose
 from bluetti_monitor.ui.drawing import BOLD, MEDIUM, REGULAR, fill, ink, rounded, stamp, symbol, text
@@ -42,18 +44,12 @@ def demo_snapshot(now):
         while moment < end:
             samples.append((moment, state))
             moment += 60
-    return {
-        "status": "ok",
-        "message": "",
-        "read_at": now,
-        "grid": True,
-        "grid_since": None,
-        "grid_since_exact": False,
-        "failures": 0,
-        "nearby": [],
-        "scanning": False,
-        "samples": samples,
-        "data": {
+    return Snapshot(
+        status="ok",
+        read_at=now,
+        grid=True,
+        samples=tuple(samples),
+        data={
             "total_battery_percent": 87,
             "ac_input_voltage": "231.4",
             "ac_input_frequency": "50",
@@ -69,7 +65,7 @@ def demo_snapshot(now):
             "ctrl_eco_ac": True,
             "ctrl_eco_dc": False,
         },
-    }
+    )
 
 
 def rows_of(controller, menu):
@@ -325,11 +321,11 @@ def build(controller, folder):
     panel = SettingsPanel(controller)
     window(panel, 0, folder / "settings-general.png")
     window(panel, 1, folder / "settings-alerts.png")
-    nearby = dict(ready, nearby=[("AC1802401000000000", "demo", -60), ("EB3A2301000000111", "other", -72)])
+    nearby = replace(ready, nearby=(("AC1802401000000000", "demo", -60), ("EB3A2301000000111", "other", -72)))
     scene(controller, nearby, ["Station"], folder / "station.png")
     controller.config = dict(DEFAULTS, station=None)
     controller.stations_stamp = None
-    first = dict(ready, status="searching", data=None, grid=None, read_at=None, samples=[])
+    first = replace(ready, status="searching", data=None, grid=None, read_at=None, samples=())
     scene(controller, first, [], folder / "searching.png")
     banner(folder / "banner.png")
     print("guide pictures written to", folder)

@@ -115,6 +115,7 @@ Two more differences between models:
 
 - `launcher.c` is a tiny executable that runs `app.py` inside the app bundle, so that macOS treats Bluetooth access as belonging to this app. `app.py` only starts the `bluetti_monitor` package.
 - The package has two layers. `core` knows nothing about the screen, and `ui` is the only part that uses AppKit. The self-test fails if a `core` file imports AppKit or anything from `ui`.
+- The monitor publishes its state as an immutable `Snapshot`. Every change replaces the whole snapshot, so the menu never sees a half-updated one and a misspelt field fails at once.
 
 ```
 bluetti_monitor/
@@ -127,7 +128,11 @@ bluetti_monitor/
 │   ├── history.py    outage log, readings and the 24-hour timeline
 │   ├── station.py    models, rated capacities, experimental models
 │   ├── readings.py   what a reading means: grid state, load, time left
-│   └── monitor.py    the Bluetooth thread: reading, alerts, recovery
+│   ├── state.py      the snapshot the monitor publishes to the menu
+│   ├── launch.py     what one run hands to the next when the app restarts itself
+│   ├── alerts.py     when to notify, and what was already said
+│   ├── recovery.py   restart budget and the watchdog's stall check
+│   └── monitor.py    the Bluetooth thread: scanning, pairing and reading
 └── ui/
     ├── controller.py menu bar item, menus and their actions
     ├── card.py       turns a reading into what the card says
