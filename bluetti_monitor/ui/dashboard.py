@@ -11,6 +11,11 @@ from AppKit import (
     NSShadow,
     NSTextAlignmentLeft,
     NSTextAlignmentRight,
+    NSTrackingActiveAlways,
+    NSTrackingArea,
+    NSTrackingInVisibleRect,
+    NSTrackingMouseEnteredAndExited,
+    NSTrackingMouseMoved,
     NSView,
 )
 
@@ -24,6 +29,7 @@ FLOW = 104
 GAP = 10
 STRIP = 48
 TIMELINE = 50
+BAR = 19
 
 RINGS = {
     "good": ((45, 212, 191), (74, 222, 128)),
@@ -178,19 +184,86 @@ def draw_extras(extras, x, y, fade):
         x += width + 8
 
 
-def draw_timeline(timeline, x, y, width):
-    text("LAST 24 HOURS", 9.5, SEMIBOLD, ink(0.42), kern=0.6).drawAtPoint_((x + 2, y))
+def pick_span(spans, share, width):
+    reach = 3 / width
+    thin = [
+        span
+        for span in spans
+        if span[2] is False and span[0] - reach <= share <= max(span[1], span[0] + 2 / width) + reach
+    ]
+    if thin:
+        return min(thin, key=lambda span: abs((span[0] + span[1]) / 2 - share))
+    for span in spans:
+        if span[0] <= share <= span[1]:
+            return span
+    return None
+
+
+def callout_frame(span, anchor, x, width):
+    title = text(span[3], 11, SEMIBOLD, ink(0.95))
+    detail = text(span[4], 11, REGULAR, ink(0.6))
+    length = 24 + title.size().width + 7 + detail.size().width + 12
+    return min(max(x, anchor - length / 2), x + width - length), length, title, detail
+
+
+def draw_callout(span, anchor, frame, top):
+    mood = {True: "good", False: "bad"}.get(span[2], "idle")
+    left, length, title, detail = frame
+    title_size = title.size()
+    height = 24
+    bottom = top - 7
+    tip = min(max(anchor, left + 12), left + length - 12)
+    shape = rounded(left, bottom - height, length, height, 8)
+    shape.moveToPoint_((tip - 5.5, bottom - 0.5))
+    shape.lineToPoint_((tip, bottom + 5))
+    shape.lineToPoint_((tip + 5.5, bottom - 0.5))
+    shape.closePath()
+    NSGraphicsContext.saveGraphicsState()
+    shade = NSShadow.alloc().init()
+    shade.setShadowColor_(NSColor.blackColor().colorWithAlphaComponent_(0.32))
+    shade.setShadowBlurRadius_(9)
+    shade.setShadowOffset_((0, -2))
+    shade.set()
+    fill(shape, NSColor.controlBackgroundColor())
+    NSGraphicsContext.restoreGraphicsState()
+    fill(shape, NSColor.controlBackgroundColor())
+    edge = rounded(left + 0.5, bottom - height + 0.5, length - 1, height - 1, 7.5)
+    edge.setLineWidth_(1)
+    ink(0.1).setStroke()
+    edge.stroke()
+    fill(disc(left + 15, bottom - height / 2, 3.5), tone(mood))
+    baseline = bottom - height + (height - title_size.height) / 2
+    title.drawAtPoint_((left + 24, baseline))
+    detail.drawAtPoint_((left + 24 + title_size.width + 7, baseline))
+
+
+def draw_timeline(timeline, x, y, width, hover=None):
+    chosen, frame, anchor = None, None, None
+    if hover is not None:
+        chosen = pick_span(timeline.get("spans") or [], min(1.0, max(0.0, (hover - x) / width)), width)
+    if chosen is not None:
+        anchor = min(max(hover, x), x + width)
+        frame = callout_frame(chosen, anchor, x, width)
+    caption = text("LAST 24 HOURS", 9.5, SEMIBOLD, ink(0.42), kern=0.6)
+    if frame is None or frame[0] > x + caption.size().width + 8:
+        caption.drawAtPoint_((x + 2, y))
     color = tone("bad") if timeline["alert"] else ink(0.5)
-    text(timeline["summary"], 11, REGULAR, color, align=NSTextAlignmentRight).drawInRect_(((x + width / 2, y - 1), (width / 2 - 2, 14)))
-    top = y + 19
+    summary = text(timeline["summary"], 11, REGULAR, color, align=NSTextAlignmentRight)
+    if frame is None or frame[0] + frame[1] < x + width - summary.size().width - 8:
+        summary.drawInRect_(((x + width / 3, y - 1), (width * 2 / 3 - 2, 14)))
+    top = y + BAR
     track = rounded(x, top, width, 10, 5)
     fill(track, ink(0.07))
     NSGraphicsContext.saveGraphicsState()
     track.addClip()
+    if chosen is not None and chosen[2] is None:
+        fill(NSBezierPath.bezierPathWithRect_(((x + width * chosen[0], top), (width * (chosen[1] - chosen[0]), 10))), ink(0.2))
     for begin, end, grid in timeline["segments"]:
         left = x + width * begin
         span = max(2.0 if not grid else 1.0, width * (end - begin))
-        fill(NSBezierPath.bezierPathWithRect_(((left, top), (span, 10))), tone("good", 0.8) if grid else tone("bad"))
+        strength = 1.0 if chosen is None or abs(begin - chosen[0]) < 1e-9 and chosen[2] is not None else 0.4
+        shade = tone("good", 0.8 * strength) if grid else tone("bad", strength)
+        fill(NSBezierPath.bezierPathWithRect_(((left, top), (span, 10))), shade)
     NSGraphicsContext.restoreGraphicsState()
     for share, label in timeline["ticks"]:
         mark = text(label, 9.5, REGULAR, ink(0.35))
@@ -199,6 +272,8 @@ def draw_timeline(timeline, x, y, width):
         if share < 1:
             fill(NSBezierPath.bezierPathWithRect_(((x + width * share, top + 11), (1, 3))), ink(0.2))
         mark.drawAtPoint_((left, top + 15))
+    if chosen is not None:
+        draw_callout(chosen, anchor, frame, top)
 
 
 def draw_strip(settings, x, y, width, fade):
@@ -222,7 +297,7 @@ def draw_strip(settings, x, y, width, fade):
             text(value, 12.5, SEMIBOLD, ink(0.4 * fade)).drawAtPoint_((left + 25, y + 24))
 
 
-def compose(model, draw):
+def compose(model, draw, hover=None, marks=None):
     if draw:
         adapt()
     inner = WIDTH - 2 * PAD
@@ -270,8 +345,10 @@ def compose(model, draw):
 
     if model["timeline"]:
         y += 16
+        if marks is not None:
+            marks["timeline"] = (PAD + 2, y + BAR, inner - 4)
         if draw:
-            draw_timeline(model["timeline"], PAD + 2, y, inner - 4)
+            draw_timeline(model["timeline"], PAD + 2, y, inner - 4, hover)
         y += TIMELINE
 
     if model["settings"]:
@@ -317,6 +394,10 @@ class Dashboard(NSView):
         if self is None:
             return None
         self.model = None
+        self.marks = {}
+        self.hover = None
+        watch = NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect
+        self.addTrackingArea_(NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(self.bounds(), watch, self, None))
         return self
 
     def isFlipped(self):
@@ -325,13 +406,42 @@ class Dashboard(NSView):
     @objc.python_method
     def show(self, model):
         self.model = model
-        self.setFrameSize_((WIDTH, compose(model, False)))
+        self.marks = {}
+        self.setFrameSize_((WIDTH, compose(model, False, marks=self.marks)))
         self.setNeedsDisplay_(True)
+
+    @objc.python_method
+    def point(self, spot):
+        hover = None
+        frame = self.marks.get("timeline")
+        if spot is not None and frame is not None:
+            left, top, width = frame
+            if left - 4 <= spot.x <= left + width + 4 and top - 8 <= spot.y <= top + 26:
+                hover = spot.x
+        if hover != self.hover:
+            self.hover = hover
+            self.setNeedsDisplay_(True)
+
+    def mouseEntered_(self, event):
+        self.point(self.convertPoint_fromView_(event.locationInWindow(), None))
+
+    def mouseMoved_(self, event):
+        self.point(self.convertPoint_fromView_(event.locationInWindow(), None))
+
+    def mouseDragged_(self, event):
+        self.point(self.convertPoint_fromView_(event.locationInWindow(), None))
+
+    def mouseExited_(self, event):
+        self.point(None)
+
+    def viewDidMoveToWindow(self):
+        objc.super(Dashboard, self).viewDidMoveToWindow()
+        self.point(None)
 
     @objc.python_method
     def paint(self):
         try:
-            compose(self.model, True)
+            compose(self.model, True, hover=self.hover)
         except Exception:
             logging.exception("dashboard paint failed")
 

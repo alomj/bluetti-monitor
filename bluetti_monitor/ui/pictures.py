@@ -51,7 +51,7 @@ def toast_picture(path, dark):
     output.representationUsingType_properties_(NSBitmapImageFileTypePNG, {}).writeToFile_atomically_(path, True)
 
 
-def picture(controller, path, dark):
+def picture(controller, path, dark, hover=None):
     model = controller.current
     bar = 30
     size = (WIDTH, compose(model, False) + bar)
@@ -79,7 +79,7 @@ def picture(controller, path, dark):
         shift = NSAffineTransform.transform()
         shift.translateXBy_yBy_(0, bar)
         shift.concat()
-        compose(model, True)
+        compose(model, True, hover=hover)
 
     def handler(rect):
         look.performAsCurrentDrawingAppearance_(paint)

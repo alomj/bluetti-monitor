@@ -96,6 +96,39 @@ def prune_samples(keep=8 * 86400):
             csv.writer(handle).writerows(kept)
 
 
+def clock(moment):
+    return datetime.fromtimestamp(moment).strftime("%H:%M")
+
+
+def span_note(begin, end, start, now):
+    early = begin - start < 2
+    ongoing = now - end < 2
+    if early and ongoing:
+        return "the whole 24 hours"
+    if early:
+        return f"until {clock(end)}"
+    if ongoing:
+        return f"since {clock(begin)} · {fmt_duration(end - begin)}"
+    return f"{clock(begin)} – {clock(end)} · {fmt_duration(end - begin)}"
+
+
+def describe_spans(segments, start, now, span):
+    titles = {True: "Power on", False: "Power out", None: "No readings"}
+    pieces = []
+    edge = start
+    for begin, end, grid in segments:
+        if begin - edge >= 60:
+            pieces.append((edge, begin, None))
+        pieces.append((begin, end, grid))
+        edge = end
+    if now - edge >= 60:
+        pieces.append((edge, now, None))
+    return [
+        ((begin - start) / span, (end - start) / span, state, titles[state], span_note(begin, end, start, now))
+        for begin, end, state in pieces
+    ]
+
+
 def build_timeline(samples, now, gap_limit, span=86400, bridge=900):
     start = now - span
     segments = []
@@ -114,7 +147,7 @@ def build_timeline(samples, now, gap_limit, span=86400, bridge=900):
     count = sum(1 for index, segment in enumerate(segments) if not segment[2] and (index == 0 or segments[index - 1][2]))
     if outages:
         total = sum(end - begin for begin, end, _ in outages)
-        summary = f"{count} {'outage' if count == 1 else 'outages'} · {fmt_duration(total)}"
+        summary = f"1 outage · {fmt_duration(total)}" if count == 1 else f"{count} outages · {fmt_duration(total)} total"
     elif segments:
         summary = "No outages seen"
     else:
@@ -130,6 +163,7 @@ def build_timeline(samples, now, gap_limit, span=86400, bridge=900):
         hour += 3600
     return {
         "segments": [((begin - start) / span, (end - start) / span, grid) for begin, end, grid in segments],
+        "spans": describe_spans(segments, start, now, span),
         "summary": summary,
         "alert": bool(outages),
         "ticks": ticks + [(1.0, "now")],

@@ -44,7 +44,7 @@ The build takes about a minute and ends with `built Bluetti Monitor.app`. The ap
 
    <img src="guide/connected.png" width="540" alt="The menu once a station is connected">
 
-What the card shows, from top to bottom: whether grid power is on, the battery charge, grid voltage and battery state, the power flowing from the grid through the battery to your devices, the last 24 hours with outages in red, and the station's charging and ECO settings.
+What the card shows, from top to bottom: whether grid power is on, the battery charge, grid voltage and battery state, the power flowing from the grid through the battery to your devices, the last 24 hours with outages in red, and the station's charging and ECO settings. Hover over the 24-hour bar to see when each outage began and ended.
 
 ## 4. Choose a station
 

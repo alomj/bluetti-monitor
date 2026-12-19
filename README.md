@@ -14,7 +14,7 @@ It is unofficial and not affiliated with BLUETTI. It only reads from the station
 
 - **Menu bar:** a small battery ring, the charge and the current load. During an outage the ring turns red and the load is replaced by the estimated time left.
 - **Card:** grid voltage and frequency, battery state, how long the battery would last at the current load, a grid → battery → devices power flow, and the charging and ECO settings.
-- **Timeline:** the last 24 hours, green where power was on, red where it was out, grey where the app was not watching.
+- **Timeline:** the last 24 hours, green where power was on, red where it was out, grey where the app was not watching. The figure above it is the total time without power in that window, not a timer for the current outage, which is shown at the top of the card. Hover over the bar to see when a stretch began and ended and how long it lasted.
 - **Recent outages:** start, end and length of each outage it saw.
 
 ## Alerts

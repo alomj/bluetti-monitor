@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from types import SimpleNamespace
 from pathlib import Path
 
 from bleak.exc import BleakBluetoothNotAvailableError, BleakBluetoothNotAvailableReason
@@ -18,6 +19,7 @@ from .core.monitor import STALL_LIMIT, Monitor
 from .core.readings import grid_state, plan_registers
 from .core.station import EXPERIMENTAL, capacity_of, model_of, station_label
 from .core.text import fmt_duration, parse_capacity, parse_number
+from .ui.dashboard import pick_span
 from .ui.pictures import picture, toast_picture
 from .ui.settings import SettingsPanel
 
@@ -117,7 +119,7 @@ def check_cards(controller):
             samples.append((moment, state))
             moment += 60
     base["samples"] = samples + [(now - 1.2 * hour + 60 * step, True) for step in range(72)]
-    out = dict(base, grid=False, grid_since=now - 4300, grid_since_exact=True)
+    out = dict(base, grid=False, grid_since=now - 1.2 * hour, grid_since_exact=True)
     out["data"] = dict(base["data"], ac_input_voltage="0.0", ac_input_power=0, ac_input_current="0.0")
     out["samples"] = samples + [(now - 1.2 * hour + 60 * step, False) for step in range(72)]
     full = dict(base)
@@ -144,10 +146,36 @@ def check_cards(controller):
     for name, snapshot in cases.items():
         controller.draw(snapshot)
         print(f"== {name}\n{controller.describe()}")
+        if name == "outage":
+            check_hover(controller)
         if folder:
             stem = name.replace(" ", "-")
             picture(controller, str(Path(folder) / f"{stem}-dark.png"), True)
             picture(controller, str(Path(folder) / f"{stem}-light.png"), False)
+            if name == "outage":
+                picture(controller, str(Path(folder) / "hover-dark.png"), True, hover=364)
+                picture(controller, str(Path(folder) / "hover-light.png"), False, hover=364)
+
+
+def check_hover(controller):
+    board = controller.dashboard
+    left, top, width = board.marks["timeline"]
+    spans = controller.current["timeline"]["spans"]
+    board.point(SimpleNamespace(x=left + width - 6, y=top + 4))
+    chosen = pick_span(spans, (board.hover - left) / width, width)
+    assert chosen[3] == "Power out" and chosen[4].startswith("since ") and chosen[4].endswith("1 h 12 min"), chosen
+    board.point(SimpleNamespace(x=left + width * 0.85, y=top + 4))
+    chosen = pick_span(spans, (board.hover - left) / width, width)
+    assert chosen[3] == "No readings" and " – " in chosen[4], chosen
+    board.paint()
+    board.point(SimpleNamespace(x=left + width - 6, y=top + 60))
+    assert board.hover is None
+    board.point(SimpleNamespace(x=left + width - 6, y=top + 4))
+    board.point(None)
+    assert board.hover is None
+    thin = [(0.0, 0.5, True, "Power on", ""), (0.5, 0.5005, False, "Power out", ""), (0.5005, 1.0, True, "Power on", "")]
+    assert pick_span(thin, 0.5 + 2 / 352, 352)[2] is False and pick_span(thin, 0.2, 352)[2] is True
+    print("hover: " + ", ".join(f"{title} {note}" for _, _, _, title, note in spans))
 
 
 def check_text():
@@ -185,7 +213,15 @@ def check_history():
     assert [grid for _, _, grid in line["segments"]] == [True, False] and line["summary"].startswith("1 outage · 22 min"), line
     asleep = [(0.0, False), (120.0, False), (9000.0, False), (9120.0, True), (9240.0, False)]
     line = build_timeline(asleep, 9300.0, 270)
-    assert [grid for _, _, grid in line["segments"]] == [False, False, True, False] and line["summary"].startswith("2 outages"), line
+    assert [grid for _, _, grid in line["segments"]] == [False, False, True, False] and line["summary"].startswith("2 outages") and line["summary"].endswith(" total"), line
+    assert [state for _, _, state, _, _ in line["spans"]] == [None, False, None, False, True, False], line["spans"]
+    assert line["spans"][2][3] == "No readings" and line["spans"][-1][3] == "Power out", line["spans"]
+    day = build_timeline([(1000.0, True), (1060.0, False), (1120.0, False), (1180.0, True), (1240.0, False)], 1300.0, 150, span=600)
+    notes = [note for _, _, _, _, note in day["spans"]]
+    assert notes[0].startswith("until ") and notes[-1].startswith("since ") and notes[-1].endswith(" · 1 min"), notes
+    assert " – " in notes[2] and notes[2].endswith(" · 2 min"), notes
+    whole = build_timeline([(0.0, False), (100.0, False), (200.0, False)], 250.0, 150, span=200)
+    assert [note for _, _, _, _, note in whole["spans"]] == ["the whole 24 hours"], whole["spans"]
 
 
 def check_outage():
